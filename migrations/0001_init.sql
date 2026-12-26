@@ -1,26 +1,26 @@
 -- migrations/0001_init.sql
 
--- Глобальные настройки (например, tg_enabled = "1" / "0")
+-- Global settings (e.g. tg_enabled = "1" / "0")
 CREATE TABLE settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
 INSERT OR IGNORE INTO settings (key, value) VALUES ('tg_enabled', '1');
 
--- Пиксели (создаются вручную в админке или авто-добавляются при первом хите)
+-- Tracking pixels (auto-created on first event hit)
 CREATE TABLE pixels (
-  id         TEXT PRIMARY KEY,          -- например, "2026-12-alice.png"
-  label      TEXT,                      -- человеческое название / тема письма
-  recipient  TEXT,                      -- кому отправлено
-  notify_tg  INTEGER NOT NULL DEFAULT 1,-- персональный тумблер пушей (1/0)
+  id         TEXT PRIMARY KEY,          -- e.g. "2026-12-alice.png"
+  label      TEXT,                      -- human-readable name / email subject
+  recipient  TEXT,                      -- recipient(s)
+  notify_tg  INTEGER NOT NULL DEFAULT 1,-- per-pixel Telegram notification toggle (1/0)
   created_at TEXT NOT NULL
 );
 
--- Сырые события открытий/кликов
+-- Raw open/click events
 CREATE TABLE events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   pixel_id   TEXT NOT NULL REFERENCES pixels(id),
-  ts         INTEGER NOT NULL,          -- unix timestamp (удобно для матчинга по окну)
+  ts         INTEGER NOT NULL,          -- unix timestamp in seconds (for window matching)
   time_utc   TEXT NOT NULL,
   ip         TEXT,
   country    TEXT,
@@ -32,7 +32,7 @@ CREATE TABLE events (
 );
 CREATE INDEX idx_events_pixel_ts ON events(pixel_id, ts DESC);
 
--- Импорт из Mailsuite CSV
+-- Imported Mailsuite events (PDF / CSV / text)
 CREATE TABLE mailsuite_events (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
   ts               INTEGER NOT NULL,

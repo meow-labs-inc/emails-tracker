@@ -1,5 +1,5 @@
 -- migrations/0002_event_details.sql
--- Сохраняем полные заголовки и гео-поля из LogEntry
+-- Store full request headers and geolocation fields from LogEntry
 
 ALTER TABLE events ADD COLUMN path TEXT;
 ALTER TABLE events ADD COLUMN xff TEXT;

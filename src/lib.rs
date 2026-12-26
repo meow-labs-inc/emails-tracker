@@ -74,10 +74,10 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
 
     let log_json = serde_json::to_string(&log).unwrap_or_default();
 
-    // 1. Встроенные Workers Logs
+    // 1. Built-in Workers Logs
     console_log!("{log_json}");
 
-    // 2. Опциональная запись в KV (если подключен binding LOGS)
+    // 2. Optional write to KV (if LOGS binding is configured)
     if let Ok(kv) = env.kv("LOGS") {
         let suffix = (js_sys::Math::random() * 1e9) as u32;
         let key = format!("{}_{:08x}", log.time_utc, suffix);
@@ -114,7 +114,7 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         });
     }
 
-    // Режим редиректа: /go/<метка>?to=https://...
+    // Redirect mode: /go/<label>?to=https://...
     if path.starts_with("/go/")
         && let Some((_, target)) = url.query_pairs().find(|(k, _)| k == "to")
         && let Ok(target_url) = Url::parse(&target)
@@ -123,7 +123,7 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         return Response::redirect(target_url);
     }
 
-    // Режим HTML-открытки: /card/<метка>
+    // HTML card mode: /card/<label>
     if path.starts_with("/card/") {
         let out_headers = Headers::new();
         out_headers.set("Content-Type", "text/html; charset=utf-8")?;
@@ -142,7 +142,7 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         return Ok(Response::from_html(consts::CARD_HTML)?.with_headers(out_headers));
     }
 
-    // Режим пикселя (по умолчанию)
+    // Tracking pixel mode (default)
     let out_headers = Headers::new();
     out_headers.set("Expires", "Thu, 01 Jan 1970 00:00:00 GMT")?;
     out_headers.set("Content-Type", "image/png")?;
