@@ -3,7 +3,7 @@
 This file provides repository-wide guidance for coding agents and
 humans working in this repository.
 
-The project is to track emails you sent. Tracking works per-RCTP,
+The project is to track emails you sent. Tracking works per-RCPT,
 tracks user-agent of the client/proxy. Every open is compared against
 known email provider's proxy and may show whether the email has been forwardaded.
 

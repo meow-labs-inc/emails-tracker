@@ -26,23 +26,51 @@ struct LogEntry {
     referer: Option<String>,
 }
 
+/// Only `/img/<id>` and `/go/<id>` are tracked (per-RCPT `/imgs/` will be added later).
+fn is_tracked_route(path: &str) -> bool {
+    let is_img = path
+        .strip_prefix("/img/")
+        .is_some_and(|rest| !rest.is_empty());
+    let is_go = path
+        .strip_prefix("/go/")
+        .is_some_and(|rest| !rest.is_empty());
+    is_img || is_go
+}
+
 #[event(fetch)]
 pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let url = req.url()?;
     let path = url.path().to_string();
 
-    // Admin panel & API under /admin prefix (does not create pixels or fire TG notifications)
+    // Admin panel & API under /admin prefix (not tracked)
     if path == "/admin" || path.starts_with("/admin/") {
         return admin::handle(req, env).await;
+    }
+
+    // HTML card mode: /card/<label> (not tracked)
+    if path.starts_with("/card/") {
+        let out_headers = Headers::new();
+        out_headers.set("Content-Type", "text/html; charset=utf-8")?;
+        out_headers.set(
+            "Cache-Control",
+            "no-store, no-cache, must-revalidate, max-age=0",
+        )?;
+        out_headers.set(
+            "Accept-CH",
+            "Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Arch",
+        )?;
+        out_headers.set(
+            "Critical-CH",
+            "Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Arch",
+        )?;
+        return Ok(Response::from_html(consts::CARD_HTML)?.with_headers(out_headers));
     }
 
     let headers = req.headers();
     let ip = headers.get("CF-Connecting-IP")?;
 
-    // Ignore root path, favicon, robots and Cloudflare ping
-    if matches!(path.as_str(), "/" | "/favicon.ico" | "/robots.txt")
-        || ip.as_deref() == Some("2a06:98c0:3600::103")
-    {
+    // Ignore all non-tracked routes and Cloudflare ping
+    if !is_tracked_route(&path) || ip.as_deref() == Some("2a06:98c0:3600::103") {
         return Ok(Response::empty()?.with_status(204));
     }
 
@@ -115,34 +143,17 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     }
 
     // Redirect mode: /go/<label>?to=https://...
-    if path.starts_with("/go/")
-        && let Some((_, target)) = url.query_pairs().find(|(k, _)| k == "to")
-        && let Ok(target_url) = Url::parse(&target)
-        && matches!(target_url.scheme(), "http" | "https")
-    {
-        return Response::redirect(target_url);
+    if path.starts_with("/go/") {
+        if let Some((_, target)) = url.query_pairs().find(|(k, _)| k == "to")
+            && let Ok(target_url) = Url::parse(&target)
+            && matches!(target_url.scheme(), "http" | "https")
+        {
+            return Response::redirect(target_url);
+        }
+        return Ok(Response::empty()?.with_status(204));
     }
 
-    // HTML card mode: /card/<label>
-    if path.starts_with("/card/") {
-        let out_headers = Headers::new();
-        out_headers.set("Content-Type", "text/html; charset=utf-8")?;
-        out_headers.set(
-            "Cache-Control",
-            "no-store, no-cache, must-revalidate, max-age=0",
-        )?;
-        out_headers.set(
-            "Accept-CH",
-            "Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Arch",
-        )?;
-        out_headers.set(
-            "Critical-CH",
-            "Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Arch",
-        )?;
-        return Ok(Response::from_html(consts::CARD_HTML)?.with_headers(out_headers));
-    }
-
-    // Tracking pixel mode (default)
+    // Tracking pixel mode: /img/<label>
     let out_headers = Headers::new();
     out_headers.set("Expires", "Thu, 01 Jan 1970 00:00:00 GMT")?;
     out_headers.set("Content-Type", "image/png")?;
@@ -157,4 +168,27 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     out_headers.set("X-Robots-Tag", "noindex, nofollow")?;
 
     Ok(Response::from_bytes(consts::PIXEL.to_vec())?.with_headers(out_headers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_tracked_route() {
+        assert!(is_tracked_route("/img/2026-12-alice.png"));
+        assert!(is_tracked_route("/img/folder/pixel.png"));
+        assert!(is_tracked_route("/go/promo"));
+
+        assert!(!is_tracked_route("/"));
+        assert!(!is_tracked_route("/img"));
+        assert!(!is_tracked_route("/img/"));
+        assert!(!is_tracked_route("/go"));
+        assert!(!is_tracked_route("/go/"));
+        assert!(!is_tracked_route("/imgs/alice.png"));
+        assert!(!is_tracked_route("/card/xmas"));
+        assert!(!is_tracked_route("/admin"));
+        assert!(!is_tracked_route("/wp-login.php"));
+        assert!(!is_tracked_route("/2026-12-alice.png"));
+    }
 }
