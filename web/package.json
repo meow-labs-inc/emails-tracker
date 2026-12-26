@@ -1,0 +1,17 @@
+{
+  "name": "emails-tracker-admin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:purs": "spago bundle --platform browser --bundle-type app --minify --outfile dist/admin/app.js",
+    "copy:static": "mkdir -p dist/admin && cp public/index.html public/styles.css dist/admin/ && cp public/_headers dist/",
+    "build": "npm run copy:static && npm run build:purs",
+    "check": "spago build",
+    "test": "spago test"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "purescript": "^0.15.17",
+    "spago": "^1.0.6"
+  }
+}

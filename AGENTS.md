@@ -23,7 +23,7 @@ include secrets or claim checks that were not performed.
 
 * Cloudflare Workers
 * Latest Rust
-* In-browser Purescript
+* Purescript
 
 ### Formatting
 

@@ -2,8 +2,6 @@ use crate::db;
 use serde::{Deserialize, Serialize};
 use worker::*;
 
-const ADMIN_HTML: &str = include_str!("admin_ui.html");
-
 #[derive(Deserialize)]
 struct UpdateSettingsReq {
     tg_enabled: bool,
@@ -160,13 +158,15 @@ pub(crate) async fn handle(mut req: Request, env: Env) -> Result<Response> {
     let path = url.path().to_string();
     let method = req.method();
 
-    // Serve SPA HTML at /admin or /admin/
-    if method == Method::Get && (path == "/admin" || path == "/admin/") {
-        let headers = Headers::new();
-        headers.set("Content-Type", "text/html; charset=utf-8")?;
-        headers.set("Cache-Control", "no-store")?;
-        headers.set("X-Robots-Tag", "noindex, nofollow")?;
-        return Ok(Response::from_html(ADMIN_HTML)?.with_headers(headers));
+    // Serve PureScript admin SPA & static assets from Cloudflare Workers Static Assets
+    if !path.starts_with("/admin/api/") {
+        if !matches!(method, Method::Get | Method::Head) {
+            return json_err("Method not allowed", 405);
+        }
+        let Ok(assets) = env.assets("ASSETS") else {
+            return json_err("Static assets binding 'ASSETS' is not configured", 500);
+        };
+        return assets.fetch_request(req).await;
     }
 
     let Ok(d1) = env.d1("DB") else {

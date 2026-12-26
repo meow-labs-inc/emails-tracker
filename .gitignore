@@ -290,4 +290,5 @@ logs
 /web/.spago/
 /web/node_modules/
 /web/output/
+/web/dist/
 .wrangler
