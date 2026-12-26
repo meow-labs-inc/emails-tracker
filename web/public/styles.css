@@ -156,9 +156,9 @@ header {
 }
 
 main {
-  max-width: 1440px;
+  width: 95%;
   margin: 0 auto;
-  padding: 20px 24px 60px;
+  padding: 20px 0 60px;
 }
 
 .card {
@@ -357,11 +357,11 @@ tbody tr.selected {
 }
 
 .col-ip {
-  min-width: 170px;
+  min-width: 220px;
 }
 
 .col-client {
-  max-width: 340px;
+  max-width: 560px;
 }
 
 .col-subject {
@@ -533,7 +533,7 @@ tbody tr.selected {
 }
 
 .ua-cell {
-  max-width: 280px;
+  max-width: 520px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -543,7 +543,7 @@ tbody tr.selected {
 .ua-cell.expanded {
   white-space: normal;
   word-break: break-word;
-  max-width: 420px;
+  max-width: 680px;
 }
 
 .inline-edit {
@@ -652,6 +652,7 @@ tbody tr.selected {
 .kv-key {
   color: var(--muted);
   margin-right: 4px;
+  white-space: nowrap;
 }
 
 .pill-group {
