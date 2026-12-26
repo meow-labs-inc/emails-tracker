@@ -32,11 +32,19 @@ pub(crate) struct EventRow {
     pub pixel_id: String,
     pub ts: i64,
     pub time_utc: String,
+    pub path: Option<String>,
     pub ip: Option<String>,
+    pub xff: Option<String>,
+    pub xrip: Option<String>,
+    pub via: Option<String>,
+    pub forwarded: Option<String>,
     pub country: Option<String>,
+    pub region: Option<String>,
     pub city: Option<String>,
+    pub postal: Option<String>,
     pub isp: Option<String>,
     pub asn: Option<i64>,
+    pub lang: Option<String>,
     pub ua: Option<String>,
     pub referer: Option<String>,
 }
@@ -47,11 +55,19 @@ pub(crate) struct EventWithMatch {
     pub pixel_id: String,
     pub ts: i64,
     pub time_utc: String,
+    pub path: Option<String>,
     pub ip: Option<String>,
+    pub xff: Option<String>,
+    pub xrip: Option<String>,
+    pub via: Option<String>,
+    pub forwarded: Option<String>,
     pub country: Option<String>,
+    pub region: Option<String>,
     pub city: Option<String>,
+    pub postal: Option<String>,
     pub isp: Option<String>,
     pub asn: Option<i64>,
+    pub lang: Option<String>,
     pub ua: Option<String>,
     pub referer: Option<String>,
     pub ms_id: Option<i64>,
@@ -165,18 +181,31 @@ pub(crate) async fn record_hit_and_should_notify(
 
     // 2. Insert event
     db.prepare(
-        "INSERT INTO events (pixel_id, ts, time_utc, ip, country, city, isp, asn, ua, referer) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO events (\
+           pixel_id, ts, time_utc, path, ip, xff, xrip, via, forwarded, \
+           country, region, city, postal, isp, asn, lang, ua, referer\
+         ) VALUES (\
+           ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
+           ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18\
+         )",
     )
     .bind(&[
         JsValue::from_str(pixel_id),
         JsValue::from_f64(ts as f64),
         JsValue::from_str(&log.time_utc),
+        JsValue::from_str(&log.path),
         opt_str(log.ip.as_deref()),
+        opt_str(log.xff.as_deref()),
+        opt_str(log.xrip.as_deref()),
+        opt_str(log.via.as_deref()),
+        opt_str(log.forwarded.as_deref()),
         opt_str(log.country.as_deref()),
+        opt_str(log.region.as_deref()),
         opt_str(log.city.as_deref()),
+        opt_str(log.postal.as_deref()),
         opt_str(log.isp.as_deref()),
         opt_i64(log.asn.map(i64::from)),
+        opt_str(log.lang.as_deref()),
         opt_str(log.ua.as_deref()),
         opt_str(log.referer.as_deref()),
     ])?
@@ -315,7 +344,8 @@ pub(crate) async fn list_events_for_pixel(
     let events = db
         .prepare(
             "SELECT \
-               e.id, e.pixel_id, e.ts, e.time_utc, e.ip, e.country, e.city, e.isp, e.asn, e.ua, e.referer, \
+               e.id, e.pixel_id, e.ts, e.time_utc, e.path, e.ip, e.xff, e.xrip, e.via, e.forwarded, \
+               e.country, e.region, e.city, e.postal, e.isp, e.asn, e.lang, e.ua, e.referer, \
                m.id AS ms_id, \
                m.ts AS ms_ts, \
                m.time_utc AS ms_time_utc, \
@@ -446,7 +476,9 @@ pub(crate) async fn match_mailsuite_events(
 
     let pixel_events = if pixel_exists {
         db.prepare(
-            "SELECT id, pixel_id, ts, time_utc, ip, country, city, isp, asn, ua, referer \
+            "SELECT \
+               id, pixel_id, ts, time_utc, path, ip, xff, xrip, via, forwarded, \
+               country, region, city, postal, isp, asn, lang, ua, referer \
              FROM events \
              WHERE pixel_id = ?1 \
              ORDER BY ts ASC, id ASC",

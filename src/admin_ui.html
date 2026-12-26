@@ -446,6 +446,23 @@
     .alert-amber { background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.3); }
     .alert-blue { background: var(--blue-bg); color: var(--blue); border: 1px solid rgba(96, 165, 250, 0.3); }
 
+    .kv-list {
+      margin-top: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 11.5px;
+    }
+
+    .kv-item {
+      word-break: break-word;
+    }
+
+    .kv-key {
+      color: var(--muted);
+      margin-right: 4px;
+    }
+
     .pill-group { display: inline-flex; gap: 5px; margin-top: 5px; }
   </style>
 </head>
@@ -555,13 +572,12 @@
           <table>
             <thead>
               <tr>
-                <th>Время</th>
+                <th>Время / Path</th>
                 <th>Mailsuite матч</th>
-                <th>IP</th>
+                <th>IP / Proxy заголовки</th>
                 <th>Локация</th>
                 <th>ISP / ASN</th>
-                <th>User-Agent</th>
-                <th>Referer</th>
+                <th>UA / Lang / Referer</th>
               </tr>
             </thead>
             <tbody id="events-tbody"></tbody>
@@ -971,10 +987,31 @@
       }
     }
 
+    function formatGeo(ev) {
+      const place = [ev.country, ev.region, ev.city].filter(Boolean).join(', ');
+      if (place && ev.postal) return `${place} (${ev.postal})`;
+      if (place) return place;
+      if (ev.postal) return `(${ev.postal})`;
+      return '—';
+    }
+
+    function formatProxyHeaders(ev) {
+      const items = [
+        ['X-Real-Ip', ev.xrip],
+        ['XFF', ev.xff],
+        ['Via', ev.via],
+        ['Forwarded', ev.forwarded],
+      ].filter(([, v]) => Boolean(v));
+      if (!items.length) return '';
+      return `<div class="kv-list">${items
+        .map(([k, v]) => `<div class="kv-item mono"><span class="kv-key">${k}:</span>${esc(v)}</div>`)
+        .join('')}</div>`;
+    }
+
     function renderEventsTable() {
       const tbody = $('events-tbody');
       if (state.events.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" class="muted">Событий нет</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="muted">Событий нет</td></tr>`;
         return;
       }
       tbody.innerHTML = state.events.map((ev) => {
@@ -990,22 +1027,32 @@
             </div>
           `;
         }
-        const geo = [ev.country, ev.city].filter(Boolean).join(', ') || '—';
+        const geo = formatGeo(ev);
         const isp = ev.isp ? `${esc(ev.isp)}${ev.asn ? ` <span class="muted">(AS${ev.asn})</span>` : ''}` : '—';
+        const proxyHtml = formatProxyHeaders(ev);
+        const extraClient = [];
+        if (ev.lang) extraClient.push(`<div class="kv-item"><span class="kv-key">Lang:</span><span class="mono">${esc(ev.lang)}</span></div>`);
+        if (ev.referer) extraClient.push(`<div class="kv-item"><span class="kv-key">Referer:</span><span class="mono">${esc(ev.referer)}</span></div>`);
+        const extraClientHtml = extraClient.length ? `<div class="kv-list">${extraClient.join('')}</div>` : '';
+
         return `
           <tr>
             <td style="white-space: nowrap;">
               <div>${fmtLocalTime(ev.time_utc)}</div>
               <div class="small muted mono">${esc(ev.time_utc)}</div>
+              ${ev.path ? `<div class="small mono" style="color: var(--blue); margin-top: 2px;">${esc(ev.path)}</div>` : ''}
             </td>
             <td>${msHtml}</td>
-            <td class="mono">${esc(ev.ip || '—')}</td>
+            <td style="min-width: 170px;">
+              <div class="mono"><strong>${esc(ev.ip || '—')}</strong></div>
+              ${proxyHtml}
+            </td>
             <td>${esc(geo)}</td>
             <td>${isp}</td>
-            <td>
+            <td style="max-width: 340px;">
               <div class="ua-cell mono" title="${esc(ev.ua || '')}" onclick="this.classList.toggle('expanded')">${esc(ev.ua || '—')}</div>
+              ${extraClientHtml}
             </td>
-            <td class="small muted" style="max-width: 180px; word-break: break-all;">${esc(ev.referer || '—')}</td>
           </tr>
         `;
       }).join('');
@@ -1537,13 +1584,16 @@
             <div>
               <strong>${fmtLocalTime(ev.time_utc)}</strong>
               <span class="small muted mono">(${esc(ev.time_utc)})</span>
+              ${ev.path ? `<span class="small mono" style="color: var(--blue); margin-left: 6px;">${esc(ev.path)}</span>` : ''}
             </div>
             <div class="small">
               <span class="mono">${esc(ev.ip || '?')}</span>
-              · ${esc([ev.country, ev.city].filter(Boolean).join(', ') || '?')}
-              · ${esc(ev.isp || '?')}
+              · ${esc(formatGeo(ev))}
+              · ${esc(ev.isp || '?')}${ev.asn ? ` (AS${ev.asn})` : ''}
             </div>
+            ${formatProxyHeaders(ev)}
             <div class="small muted mono ua-cell" title="${esc(ev.ua || '')}" onclick="this.classList.toggle('expanded')">${esc(ev.ua || '')}</div>
+            ${ev.lang ? `<div class="small muted mono">Lang: ${esc(ev.lang)}</div>` : ''}
           `
           : '<span class="muted">—</span>';
 
