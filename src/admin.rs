@@ -1,0 +1,341 @@
+use crate::db;
+use serde::{Deserialize, Serialize};
+use worker::*;
+
+const ADMIN_HTML: &str = include_str!("admin_ui.html");
+
+#[derive(Deserialize)]
+struct UpdateSettingsReq {
+    tg_enabled: bool,
+}
+
+#[derive(Deserialize)]
+struct UpdatePixelReq {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    label: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    recipient: Option<Option<String>>,
+    notify_tg: Option<bool>,
+}
+
+fn deserialize_double_option<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+fn default_window_secs() -> i64 {
+    120
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct MatchMailsuiteReq {
+    pixel_id: String,
+    #[serde(default = "default_window_secs")]
+    window_secs: i64,
+    #[serde(default)]
+    commit: bool,
+    #[serde(default = "default_true")]
+    save_unmatched: bool,
+    #[serde(default)]
+    update_pixel_meta: bool,
+    subject: Option<String>,
+    sent_to: Option<String>,
+    events: Vec<db::IncomingMailsuiteEvent>,
+}
+
+fn json_ok<T: Serialize>(data: &T, status: u16) -> Result<Response> {
+    let mut resp = Response::from_json(data)?.with_status(status);
+    resp.headers_mut().set("Cache-Control", "no-store")?;
+    resp.headers_mut()
+        .set("X-Robots-Tag", "noindex, nofollow")?;
+    Ok(resp)
+}
+
+fn json_err(message: &str, status: u16) -> Result<Response> {
+    json_ok(&serde_json::json!({ "error": message }), status)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn decode_base64(input: &str) -> Option<String> {
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let val = |c: u8| -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn get_admin_token(env: &Env) -> Option<String> {
+    let token = env
+        .secret("ADMIN_TOKEN")
+        .or_else(|_| env.var("ADMIN_TOKEN"))
+        .ok()?
+        .to_string();
+    let trimmed = token.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn check_auth(req: &Request, expected_token: &str) -> bool {
+    let Ok(Some(header)) = req.headers().get("Authorization") else {
+        return false;
+    };
+    if let Some(bearer) = header.strip_prefix("Bearer ") {
+        return constant_time_eq(bearer.trim().as_bytes(), expected_token.as_bytes());
+    }
+    if let Some(b64) = header.strip_prefix("Basic ")
+        && let Some(decoded) = decode_base64(b64.trim())
+    {
+        if let Some((_user, pass)) = decoded.split_once(':') {
+            return constant_time_eq(pass.as_bytes(), expected_token.as_bytes());
+        }
+        return constant_time_eq(decoded.as_bytes(), expected_token.as_bytes());
+    }
+    false
+}
+
+fn query_param(url: &Url, key: &str) -> Option<String> {
+    url.query_pairs()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.into_owned())
+}
+
+pub(crate) async fn handle(mut req: Request, env: Env) -> Result<Response> {
+    let admin_token = get_admin_token(&env);
+    if let Some(ref token) = admin_token
+        && !check_auth(&req, token)
+    {
+        let headers = Headers::new();
+        headers.set("WWW-Authenticate", r#"Basic realm="Emails Tracker Admin""#)?;
+        headers.set("Cache-Control", "no-store")?;
+        headers.set("X-Robots-Tag", "noindex, nofollow")?;
+        return Ok(Response::error("Unauthorized", 401)?.with_headers(headers));
+    }
+
+    let url = req.url()?;
+    let path = url.path().to_string();
+    let method = req.method();
+
+    // Serve SPA HTML at /admin or /admin/
+    if method == Method::Get && (path == "/admin" || path == "/admin/") {
+        let headers = Headers::new();
+        headers.set("Content-Type", "text/html; charset=utf-8")?;
+        headers.set("Cache-Control", "no-store")?;
+        headers.set("X-Robots-Tag", "noindex, nofollow")?;
+        return Ok(Response::from_html(ADMIN_HTML)?.with_headers(headers));
+    }
+
+    let Ok(d1) = env.d1("DB") else {
+        return json_err("D1 binding 'DB' is not configured", 500);
+    };
+
+    match (method, path.as_str()) {
+        // Global settings (Telegram toggle)
+        (Method::Get, "/admin/api/settings") => {
+            let tg_enabled = db::get_tg_enabled(&d1).await?;
+            json_ok(
+                &serde_json::json!({
+                    "tg_enabled": tg_enabled,
+                    "auth_configured": admin_token.is_some(),
+                }),
+                200,
+            )
+        }
+        (Method::Put, "/admin/api/settings") => {
+            let body: UpdateSettingsReq = match req.json().await {
+                Ok(b) => b,
+                Err(_) => return json_err("Invalid JSON body", 400),
+            };
+            db::set_tg_enabled(&d1, body.tg_enabled).await?;
+            json_ok(&serde_json::json!({ "tg_enabled": body.tg_enabled }), 200)
+        }
+
+        // Pixels list (read-only creation: pixels are created automatically on hit)
+        (Method::Get, "/admin/api/pixels") => {
+            let pixels = db::list_pixels(&d1).await?;
+            json_ok(&serde_json::json!({ "pixels": pixels }), 200)
+        }
+        // Update pixel metadata / per-pixel Telegram toggle
+        (Method::Patch, "/admin/api/pixel") => {
+            let Some(raw_id) = query_param(&url, "id") else {
+                return json_err("Missing 'id' query parameter", 400);
+            };
+            let pixel_id = db::normalize_pixel_id(&raw_id);
+            if pixel_id.is_empty() {
+                return json_err("Pixel ID cannot be empty", 400);
+            }
+            let body: UpdatePixelReq = match req.json().await {
+                Ok(b) => b,
+                Err(_) => return json_err("Invalid JSON body", 400),
+            };
+            match db::update_pixel(&d1, &pixel_id, body.label, body.recipient, body.notify_tg)
+                .await?
+            {
+                Some(updated) => json_ok(&serde_json::json!({ "pixel": updated }), 200),
+                None => json_err("Pixel not found", 404),
+            }
+        }
+
+        // Events for a specific pixel
+        (Method::Get, "/admin/api/events") => {
+            let Some(raw_id) = query_param(&url, "pixel_id") else {
+                return json_err("Missing 'pixel_id' query parameter", 400);
+            };
+            let pixel_id = db::normalize_pixel_id(&raw_id);
+            let limit = query_param(&url, "limit")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(200)
+                .clamp(1, 1000);
+            let offset = query_param(&url, "offset")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+
+            let pixel = db::get_pixel(&d1, &pixel_id).await?;
+            let (events, total) = db::list_events_for_pixel(&d1, &pixel_id, limit, offset).await?;
+            json_ok(
+                &serde_json::json!({
+                    "pixel_id": pixel_id,
+                    "pixel": pixel,
+                    "events": events,
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                }),
+                200,
+            )
+        }
+
+        // Match & optionally commit Mailsuite events against a manually specified pixel
+        (Method::Post, "/admin/api/mailsuite/match") => {
+            let body: MatchMailsuiteReq = match req.json().await {
+                Ok(b) => b,
+                Err(e) => return json_err(&format!("Invalid JSON body: {e}"), 400),
+            };
+            let pixel_id = db::normalize_pixel_id(&body.pixel_id);
+            if pixel_id.is_empty() {
+                return json_err("Pixel ID is required", 400);
+            }
+            if body.events.is_empty() {
+                return json_err("No Mailsuite events provided", 400);
+            }
+            if body.events.len() > 2000 {
+                return json_err("Too many events in a single batch (max 2000)", 400);
+            }
+
+            let res = db::match_mailsuite_events(
+                &d1,
+                &pixel_id,
+                &body.events,
+                body.window_secs,
+                body.commit,
+                body.save_unmatched,
+                body.update_pixel_meta,
+                body.subject.as_deref(),
+                body.sent_to.as_deref(),
+            )
+            .await?;
+            json_ok(&res, 200)
+        }
+
+        // List stored Mailsuite events
+        (Method::Get, "/admin/api/mailsuite") => {
+            let pixel_id = query_param(&url, "pixel_id")
+                .map(|v| db::normalize_pixel_id(&v))
+                .filter(|v| !v.is_empty());
+            let limit = query_param(&url, "limit")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(200)
+                .clamp(1, 1000);
+            let events = db::list_mailsuite_events(&d1, pixel_id.as_deref(), limit).await?;
+            json_ok(&serde_json::json!({ "events": events }), 200)
+        }
+
+        // Delete a Mailsuite event or all matched Mailsuite events for a pixel
+        (Method::Delete, "/admin/api/mailsuite") => {
+            if let Some(id_str) = query_param(&url, "id") {
+                let Ok(id) = id_str.parse::<i64>() else {
+                    return json_err("Invalid 'id' parameter", 400);
+                };
+                db::delete_mailsuite_event(&d1, id).await?;
+                return json_ok(&serde_json::json!({ "deleted_id": id }), 200);
+            }
+            if let Some(raw_pid) = query_param(&url, "pixel_id") {
+                let pixel_id = db::normalize_pixel_id(&raw_pid);
+                if pixel_id.is_empty() {
+                    return json_err("Pixel ID cannot be empty", 400);
+                }
+                db::clear_mailsuite_for_pixel(&d1, &pixel_id).await?;
+                return json_ok(&serde_json::json!({ "cleared_pixel_id": pixel_id }), 200);
+            }
+            json_err("Specify 'id' or 'pixel_id' query parameter", 400)
+        }
+
+        _ => json_err("Not found", 404),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decode_base64() {
+        assert_eq!(
+            decode_base64("YWRtaW46c2VjcmV0").as_deref(),
+            Some("admin:secret")
+        );
+        assert_eq!(decode_base64("YTpi").as_deref(), Some("a:b"));
+        assert_eq!(decode_base64("invalid!"), None);
+    }
+
+    #[test]
+    fn test_constant_time_eq() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secrex"));
+        assert!(!constant_time_eq(b"secret", b"short"));
+    }
+}

@@ -1,40 +1,10 @@
+mod admin;
+mod consts;
+mod db;
+mod telegram;
+
 use serde::Serialize;
-use wasm_bindgen::JsValue;
 use worker::*;
-
-// 1x1 transparent PNG
-const PIXEL: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x04, 0x00, 0x00, 0x00, 0xB5, 0x1C, 0x0C,
-    0x02, 0x00, 0x00, 0x00, 0x0B, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x64, 0x60, 0x00, 0x00,
-    0x00, 0x06, 0x00, 0x02, 0x30, 0x81, 0xD0, 0x2F, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
-    0xAE, 0x42, 0x60, 0x82,
-];
-
-const CARD_HTML: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Merry Christmas!</title>
-  <style>
-    body { margin:0; min-height:100vh; display:grid; place-items:center;
-           background:linear-gradient(135deg,#132a13,#1b4332,#2d6a4f);
-           color:#fff; font-family:system-ui,sans-serif; text-align:center; }
-    .card { padding:48px 36px; border-radius:20px; background:rgba(255,255,255,0.1);
-            box-shadow:0 12px 40px rgba(0,0,0,0.35); max-width:420px; margin:16px; }
-    h1 { font-size:2.2rem; margin:0 0 12px; }
-    p { font-size:1.1rem; opacity:0.9; margin:0; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div style="font-size:3rem;margin-bottom:12px;">🎄✨</div>
-    <h1>Merry Christmas!</h1>
-    <p>Wishing you warmth, joy, and a happy holiday season.</p>
-  </div>
-</body>
-</html>"#;
 
 #[derive(Serialize)]
 struct LogEntry {
@@ -56,59 +26,16 @@ struct LogEntry {
     referer: Option<String>,
 }
 
-fn format_telegram(log: &LogEntry) -> String {
-    let mut lines = vec![
-        format!("📩 {}", log.path),
-        format!("🕒 {}", log.time_utc),
-        format!("🌐 IP: {}", log.ip.as_deref().unwrap_or("?")),
-    ];
-
-    if let Some(xrip) = &log.xrip {
-        lines.push(format!("🔗 X-Real-Ip: {xrip}"));
-    }
-    if let Some(xff) = &log.xff {
-        lines.push(format!("🔗 XFF: {xff}"));
-    }
-    if let Some(via) = &log.via {
-        lines.push(format!("🔀 Via: {via}"));
-    }
-    if let Some(fwd) = &log.forwarded {
-        lines.push(format!("↪️ Forwarded: {fwd}"));
-    }
-
-    lines.push(format!(
-        "📍 {}, {}, {} ({})",
-        log.country.as_deref().unwrap_or("?"),
-        log.region.as_deref().unwrap_or("?"),
-        log.city.as_deref().unwrap_or("?"),
-        log.postal.as_deref().unwrap_or(""),
-    ));
-
-    if let Some(lang) = &log.lang {
-        lines.push(format!("🗣️ Lang: {lang}"));
-    }
-
-    let asn = log
-        .asn
-        .map(|a| a.to_string())
-        .unwrap_or_else(|| "?".to_string());
-    lines.push(format!(
-        "🏢 ISP: {} (AS{asn})",
-        log.isp.as_deref().unwrap_or("?"),
-    ));
-    lines.push(format!("💻 UA: {}", log.ua.as_deref().unwrap_or("?")));
-
-    if let Some(referer) = &log.referer {
-        lines.push(format!("↪️ Referer: {referer}"));
-    }
-
-    lines.join("\n")
-}
-
 #[event(fetch)]
 pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let url = req.url()?;
     let path = url.path().to_string();
+
+    // Admin panel & API under /admin prefix (does not create pixels or fire TG notifications)
+    if path == "/admin" || path.starts_with("/admin/") {
+        return admin::handle(req, env).await;
+    }
+
     let headers = req.headers();
     let ip = headers.get("CF-Connecting-IP")?;
 
@@ -120,7 +47,11 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     }
 
     let cf = req.cf();
-    let time_utc = String::from(js_sys::Date::new_0().to_iso_string());
+    let now_ms = js_sys::Date::now();
+    let ts = (now_ms / 1000.0) as i64;
+    let time_utc =
+        String::from(js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(now_ms)).to_iso_string());
+    let pixel_id = db::normalize_pixel_id(&path);
 
     let log = LogEntry {
         time_utc,
@@ -158,42 +89,38 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         });
     }
 
-    // 3. Push to Telegram
-    if let (Ok(token), Ok(chat_id)) = (env.secret("TG_TOKEN"), env.secret("TG_CHAT_ID")) {
-        let tg_url = format!(
-            "https://api.telegram.org/bot{}/sendMessage",
-            token.to_string()
-        );
-        let payload = serde_json::json!({
-            "chat_id": chat_id.to_string(),
-            "text": format_telegram(&log),
-        })
-        .to_string();
+    // 3. Persist pixel (auto-create) & event in D1, then conditionally push to Telegram
+    let db_opt = env.d1("DB").ok();
+    let tg_opt = telegram::TelegramClient::from_env(&env);
+    let tg_text = tg_opt.as_ref().map(|_| telegram::format_tg(&log));
 
+    if db_opt.is_some() || tg_opt.is_some() {
         ctx.wait_until(async move {
-            let tg_headers = Headers::new();
-            let _ = tg_headers.set("Content-Type", "application/json");
+            let should_notify = if let Some(d1) = db_opt {
+                match db::record_hit_and_should_notify(&d1, &pixel_id, ts, &log).await {
+                    Ok(notify) => notify,
+                    Err(e) => {
+                        console_error!("D1 record error: {e}");
+                        true
+                    }
+                }
+            } else {
+                true
+            };
 
-            let mut init = RequestInit::new();
-            init.with_method(Method::Post)
-                .with_headers(tg_headers)
-                .with_body(Some(JsValue::from_str(&payload)));
-
-            if let Ok(tg_req) = Request::new_with_init(&tg_url, &init) {
-                let _ = Fetch::Request(tg_req).send().await;
+            if should_notify && let (Some(tg), Some(text)) = (tg_opt, tg_text) {
+                tg.send(&text).await;
             }
         });
     }
 
     // Режим редиректа: /go/<метка>?to=https://...
-    if path.starts_with("/go/") {
-        if let Some((_, target)) = url.query_pairs().find(|(k, _)| k == "to") {
-            if let Ok(target_url) = Url::parse(&target) {
-                if matches!(target_url.scheme(), "http" | "https") {
-                    return Response::redirect(target_url);
-                }
-            }
-        }
+    if path.starts_with("/go/")
+        && let Some((_, target)) = url.query_pairs().find(|(k, _)| k == "to")
+        && let Ok(target_url) = Url::parse(&target)
+        && matches!(target_url.scheme(), "http" | "https")
+    {
+        return Response::redirect(target_url);
     }
 
     // Режим HTML-открытки: /card/<метка>
@@ -212,7 +139,7 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             "Critical-CH",
             "Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Arch",
         )?;
-        return Ok(Response::from_html(CARD_HTML)?.with_headers(out_headers));
+        return Ok(Response::from_html(consts::CARD_HTML)?.with_headers(out_headers));
     }
 
     // Режим пикселя (по умолчанию)
@@ -229,101 +156,5 @@ pub async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     out_headers.set("X-Frame-Options", "deny")?;
     out_headers.set("X-Robots-Tag", "noindex, nofollow")?;
 
-    Ok(Response::from_bytes(PIXEL.to_vec())?.with_headers(out_headers))
+    Ok(Response::from_bytes(consts::PIXEL.to_vec())?.with_headers(out_headers))
 }
-
-/*
-
-// 1x1 прозрачный PNG
-const PIXEL = Uint8Array.from(
-  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="),
-  (c) => c.charCodeAt(0)
-);
-
-export default {
-  async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    const cf = request.cf || {};
-    const ip = request.headers.get("CF-Connecting-IP");
-
-    // Игнорируем favicon, robots, пустой корень и внутренние проверки Cloudflare
-    if (
-      url.pathname === "/" ||
-      url.pathname === "/favicon.ico" ||
-      url.pathname === "/robots.txt" ||
-      ip === "2a06:98c0:3600::103"
-    ) {
-      return new Response(null, { status: 204 });
-    }
-
-    const log = {
-      time_utc: new Date().toISOString(),
-      path: url.pathname,
-      ip,
-      xff: request.headers.get("X-Forwarded-For"),
-      via: request.headers.get("Via"),
-      forwarded: request.headers.get("Forwarded"),
-      country: cf.country,
-      region: cf.region,
-      city: cf.city,
-      postal: cf.postalCode,
-      isp: cf.asOrganization,
-      asn: cf.asn,
-      ua: request.headers.get("User-Agent"),
-      lang: request.headers.get("Accept-Language"),
-      referer: request.headers.get("Referer"),
-    };
-
-    // 1. Попадает во встроенные Workers Logs (хранятся 7 дней)
-    console.log(JSON.stringify(log));
-
-    // 2. Опционально: запись навсегда в KV (если подключишь KV binding с именем LOGS)
-    if (env.LOGS) {
-      const key = `${log.time_utc}_${crypto.randomUUID().slice(0, 8)}`;
-      ctx.waitUntil(env.LOGS.put(key, JSON.stringify(log)));
-    }
-
-    // 3. Опционально: пуш в Telegram (если добавишь Secrets: TG_TOKEN и TG_CHAT_ID)
-    if (env.TG_TOKEN && env.TG_CHAT_ID) {
-      const text =
-        `📩 ${log.path}\n` +
-        `🕒 ${log.time_utc}\n` +
-        `🌐 IP: ${log.ip}\n` +
-        (log.xff ? `🔗 XFF: ${log.xff}\n` : "") +
-        (log.via ? `🔀 Via: ${log.via}\n` : "") +
-        (log.forwarded ? `↪️ Fwd: ${log.forwarded}\n` : "") +
-        (log.referer ? `🔗 Referer: ${log.referer}\n` : "") +
-        `📍 ${log.city || "?"}, ${log.region || "?"}, ${log.country || "?"} (${log.postal || ""})\n` +
-        (log.lang ? `🗣️ Lang: ${log.lang}\n` : "") +
-        `🏢 ISP: ${log.isp || "?"} (AS${log.asn || "?"})\n` +
-        `💻 UA: ${log.ua || "?"}`;
-
-      ctx.waitUntil(
-        fetch(`https://api.telegram.org/bot${env.TG_TOKEN}/sendMessage`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chat_id: env.TG_CHAT_ID, text }),
-        })
-      );
-    }
-
-    // Режим редиректа: /go/tag?to=https://...
-    if (url.pathname.startsWith("/go/")) {
-      const target = url.searchParams.get("to");
-      if (target && /^https?:\/\//i.test(target)) {
-        return Response.redirect(target, 302);
-      }
-    }
-
-    // Режим пикселя (по умолчанию)
-    return new Response(PIXEL, {
-      headers: {
-        "Content-Type": "image/png",
-        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-        "Pragma": "no-cache",
-      },
-    });
-  },
-};
-
-*/
