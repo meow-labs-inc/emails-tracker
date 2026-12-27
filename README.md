@@ -2,6 +2,8 @@
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
+English | [Français](README.fr.md)
+
 A self-hosted email tracking pixel and click-redirect service for personal use, running on Cloudflare Workers (Rust + D1 + Static Assets) with a PureScript (Halogen) admin dashboard, optional Telegram push notifications, and Mailsuite delivery certificate matching.
 
 > License note: This project is Source-Available under [MITNC-1.1](LICENSE) (not an OSI-approved open-source license). See [License](#license) for details.
