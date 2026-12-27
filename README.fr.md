@@ -112,7 +112,7 @@ Intégrez toujours le pixel via une balise `<img>` externe en `https://` (jamais
 
 ```html
 <img
-  src="https://your-worker.example.com/img/2026/09/q3-roadmap-sync.png"
+  src="https://your-worker.example.com/img/2026/09/urgent-mom-job-search.png"
   width="1"
   height="1"
   alt=""

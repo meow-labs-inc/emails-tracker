@@ -110,7 +110,7 @@ Always embed pixels as an external `https://` `<img>` tag (never `cid:` or `data
 
 ```html
 <img
-  src="https://your-worker.example.com/img/2026/09/q3-roadmap-sync.png"
+  src="https://your-worker.example.com/img/2026/09/urgent-mom-job-search.png"
   width="1"
   height="1"
   alt=""
