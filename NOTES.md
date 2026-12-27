@@ -3,7 +3,7 @@
 Just notes and draft
 
 ```js
-javascript:(()=>{const t=prompt('Имя метки (без .png):');if(!t)return;const boxes=document.querySelectorAll('div[role="textbox"][contenteditable="true"]');const box=boxes[boxes.length-1];if(!box){alert('Сначала открой окно письма в Gmail');return;}const img=document.createElement('img');img.src='https://$PLACEHOLDER/img/'+encodeURIComponent(t)+'.png';img.width=1;img.height=1;img.alt='';img.style.cssText='display:block;opacity:0;';box.appendChild(img);})();
+javascript:(()=>{const t=prompt('Pixel name (without .png):');if(!t)return;const boxes=document.querySelectorAll('div[role="textbox"][contenteditable="true"]');const box=boxes[boxes.length-1];if(!box){alert('Open a Gmail compose window first');return;}const img=document.createElement('img');img.src='https://$PLACEHOLDER/img/'+encodeURIComponent(t)+'.png';img.width=1;img.height=1;img.alt='';img.style.cssText='display:block;opacity:0;';box.appendChild(img);})();
 ```
 
 

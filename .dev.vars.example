@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local `wrangler dev`.
+# In deployed environments, set these via `npx wrangler secret put <NAME>`.
+TG_TOKEN=
+TG_CHAT_ID=
+ADMIN_TOKEN=

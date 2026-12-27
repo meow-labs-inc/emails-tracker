@@ -34,7 +34,7 @@ impl WranglerHarness {
         let persist_dir = std::env::temp_dir().join(format!("emails-tracker-it-{nanos}"));
         std::fs::create_dir_all(&persist_dir).expect("create temp persist dir");
 
-        // 1. Apply D1 migrations locally into isolated persist_dir
+        // 1. Apply D1 migrations locally into isolated persist_dir using wrangler.example.toml
         let migrate = Command::new("npx")
             .args([
                 "wrangler@latest",
@@ -43,6 +43,8 @@ impl WranglerHarness {
                 "apply",
                 "DB",
                 "--local",
+                "-c",
+                "wrangler.example.toml",
                 "--persist-to",
                 persist_dir.to_str().unwrap(),
             ])
@@ -62,6 +64,8 @@ impl WranglerHarness {
                 "wrangler@latest",
                 "dev",
                 "--local",
+                "-c",
+                "wrangler.example.toml",
                 "--ip",
                 "127.0.0.1",
                 "--port",

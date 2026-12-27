@@ -37,7 +37,7 @@ AI handoff notes reflecting the current repository state.
 - `scripts/build.sh` — Builds `web/` (PureScript + static files into `web/dist/`) and then runs `worker-build --release`.
 - `migrations/0001_init.sql` — Initial schema (`settings`, `pixels`, `events`, `mailsuite_events`).
 - `migrations/0002_event_details.sql` — Adds `path`, `xff`, `xrip`, `via`, `forwarded`, `region`, `postal`, `lang` columns to `events`.
-- `wrangler.toml` — Production, `[previews]`, and `[env.stage]` Cloudflare Worker, `[build]`, `[assets]`, and D1 configuration.
+- `wrangler.example.toml`, `.dev.vars.example` — Template Cloudflare Worker (`[build]`, `[assets]`, D1) and secret configs. Real `wrangler.toml` and `.dev.vars` are gitignored; `TG_TOKEN`, `TG_CHAT_ID`, and optional `ADMIN_TOKEN` are configured as Worker secrets.
 
 ## Validation Performed
 
@@ -50,5 +50,5 @@ AI handoff notes reflecting the current repository state.
 
 - Per-RCPT tracking under `/imgs/` is planned and not implemented yet.
 - Email provider proxy fingerprinting / forwarding detection is not implemented yet.
-- `migrations/0002_event_details.sql` must be applied remotely (`wrangler d1 migrations apply`) to `<your-d1-database>` and `<your-d1-database>` before deploying the updated Worker.
+- `migrations/0002_event_details.sql` must be applied remotely (`wrangler d1 migrations apply DB --remote`) to each configured D1 environment before deploying the updated Worker.
 - PDF parsing in the admin UI loads `pdfjs-dist` dynamically from public CDNs (`jsdelivr` with `cdnjs` fallback); pasting extracted text or CSV works without CDN access.

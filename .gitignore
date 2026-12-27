@@ -291,4 +291,11 @@ logs
 /web/node_modules/
 /web/output/
 /web/dist/
+
+# Local Cloudflare Wrangler config and secrets
+/wrangler.toml
+/.dev.vars
+/.dev.vars.*
+!/.dev.vars.example
+/.wrangler/
 .wrangler

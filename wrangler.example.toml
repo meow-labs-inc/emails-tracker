@@ -1,0 +1,49 @@
+name = "emails-tracker"
+main = "build/index.js"
+compatibility_date = "2026-12-24"
+
+[build]
+command = "sh scripts/build.sh"
+watch_dir = ["src", "web/src", "web/public"]
+
+[assets]
+directory = "./web/dist"
+binding = "ASSETS"
+run_worker_first = ["/admin", "/admin/*"]
+
+[observability]
+enabled = true
+
+[vars]
+ENVIRONMENT = "production"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "emails-tracker-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[previews]
+
+[previews.vars]
+ENVIRONMENT = "preview"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "emails-tracker-db-preview"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[previews.observability]
+enabled = true
+
+[env.stage]
+
+[env.stage.vars]
+ENVIRONMENT = "stage"
+
+[[env.stage.d1_databases]]
+binding = "DB"
+database_name = "emails-tracker-db-stage"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[env.stage.observability]
+enabled = true
