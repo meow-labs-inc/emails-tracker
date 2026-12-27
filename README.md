@@ -2,9 +2,9 @@
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
-A self-hosted email tracking pixel and click-redirect service for **personal use**, running on **Cloudflare Workers** (**Rust** + **D1** + **Static Assets**) with a **PureScript (Halogen)** admin dashboard, optional **Telegram** push notifications, and **Mailsuite** delivery certificate matching.
+A self-hosted email tracking pixel and click-redirect service for personal use, running on Cloudflare Workers (Rust + D1 + Static Assets) with a PureScript (Halogen) admin dashboard, optional Telegram push notifications, and Mailsuite delivery certificate matching.
 
-> **License note:** This project is **Source-Available** under [MITNC-1.1](LICENSE) (*not* an OSI-approved open-source license). See [License](#license) for details.
+> License note: This project is Source-Available under [MITNC-1.1](LICENSE) (not an OSI-approved open-source license). See [License](#license) for details.
 
 ## Screenshots
 
@@ -20,19 +20,19 @@ A self-hosted email tracking pixel and click-redirect service for **personal use
 
 ## Features
 
-- **Strict route tracking** (`worker::Router`):
+- Strict route tracking (`worker::Router`):
   - `GET` / `HEAD /img/<id>` (nested slashes supported, e.g. `/img/2026/09/q3-roadmap-sync.png`) — returns a 1×1 transparent PNG by default, or experimental probe payloads by extension (`.woff2` → `font/woff2`, `.css` → `text/css`, `.svg` → 1×1 `image/svg+xml`) with `Access-Control-Allow-Origin: *` and non-tracked `OPTIONS` CORS preflight.
   - `GET` / `HEAD /go/<id>?to=https://...` — tracks click events and redirects (`302`) to `http`/`https` targets.
   - All other unmatched routes (scanners, `/`, `/favicon.ico`, `/robots.txt`, bare `/img/` or `/go/`, and Cloudflare ping IPs) quietly return `204 No Content` without writing to D1 or notifying Telegram.
-- **Zero-touch pixel creation & rich telemetry in Cloudflare D1**:
+- Zero-touch pixel creation & rich telemetry in Cloudflare D1:
   - Pixels are auto-created on first event hit (`INSERT OR IGNORE`).
   - Persists timestamp, `path`, IP, proxy headers (`X-Real-Ip`, `X-Forwarded-For`, `Via`, `Forwarded`), Cloudflare geolocation (`country`, `region`, `city`, `postal`), `ISP` / `ASN`, `Accept-Language`, `User-Agent`, and `Referer`.
-- **Telegram notifications**:
+- Telegram notifications:
   - Global kill switch (`settings.tg_enabled`) and per-pixel toggles (`pixels.notify_tg`), both editable from `/admin`.
-- **Admin UI (`/admin`)**:
-  - Built in **PureScript + Halogen 7** with plain CSS and served via **Cloudflare Workers Static Assets** (`run_worker_first = ["/admin", "/admin/*"]`).
+- Admin UI (`/admin`):
+  - Built in PureScript + Halogen 7 with plain CSS and served via Cloudflare Workers Static Assets (`run_worker_first = ["/admin", "/admin/*"]`).
   - Optional HTTP Basic / Bearer authentication when `ADMIN_TOKEN` is configured (or protect externally with Cloudflare Access).
-  - Client-side **Mailsuite Email Delivery Certificate PDF** (via PDF.js), CSV, and plain-text parser with IANA timezone/DST conversion, 1-to-1 greedy timestamp matching, preview-before-commit workflow, and duplicate detection.
+  - Client-side Mailsuite Email Delivery Certificate PDF (via PDF.js), CSV, and plain-text parser with IANA timezone/DST conversion, 1-to-1 greedy timestamp matching, preview-before-commit workflow, and duplicate detection.
 
 ## Architecture
 
@@ -146,4 +146,4 @@ cargo clippy --tests -- -D warnings
 
 Copyright (c) 2026 Meow Labs Inc.
 
-Licensed under the **MIT + No Capture License (MITNC-1.1)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.1`) — a **Source-Available License (Not OSI Open Source)**. See [LICENSE](LICENSE) for the full text.
+Licensed under the MIT + No Capture License (MITNC-1.1) (`SPDX-License-Identifier: LicenseRef-MITNC-1.1`) — a Source-Available License (Not OSI Open Source). See [LICENSE](LICENSE) for the full text.
