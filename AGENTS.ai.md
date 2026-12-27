@@ -37,6 +37,7 @@ AI handoff notes reflecting the current repository state.
 - `scripts/build.sh` — Builds `web/` (PureScript + static files into `web/dist/`) and then runs `worker-build --release`.
 - `migrations/0001_init.sql` — Initial schema (`settings`, `pixels`, `events`, `mailsuite_events`).
 - `migrations/0002_event_details.sql` — Adds `path`, `xff`, `xrip`, `via`, `forwarded`, `region`, `postal`, `lang` columns to `events`.
+- `README.md`, `docs/screenshots/admin-pixels-events.png`, `docs/screenshots/admin-mailsuite-matching.png` — Public documentation and sanitized synthetic-data screenshots of the admin UI.
 - `wrangler.example.toml`, `.dev.vars.example` — Template Cloudflare Worker (`[build]`, `[assets]`, D1) and secret configs. Real `wrangler.toml` and `.dev.vars` are gitignored; `TG_TOKEN`, `TG_CHAT_ID`, and optional `ADMIN_TOKEN` are configured as Worker secrets.
 
 ## Validation Performed
