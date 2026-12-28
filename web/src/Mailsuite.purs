@@ -61,6 +61,11 @@ reTimezone = unsafeRegex "^Timezone[:\\s]+([A-Za-z0-9_/+\\-]+)$" ignoreCase
 reSentTo :: Regex
 reSentTo = unsafeRegex "^Sent\\s+to[:\\s]+(.+)$" ignoreCase
 
+reOtherHeaderOrSection :: Regex
+reOtherHeaderOrSection = unsafeRegex
+  "^(?:From|Message\\s+ID|Sent\\s+on|Tracking\\s+history|Page\\s+\\d+/\\d+|Email\\s+Delivery\\s+Certificate|\\d{4}\\s*©\\s*Mailsuite)(?:[:\\s]|$)"
+  ignoreCase
+
 reHistory :: Regex
 reHistory = unsafeRegex
   "^(?:[^A-Za-z0-9]{0,5}\\s*)?(Opened|Clicked|Link\\s+clicked|PDF\\s+viewed|Viewed)\\s+on\\s+(.+?)(?:\\s+by\\s+(.+))?$"
@@ -234,20 +239,27 @@ parseMailsuiteText rawText overrideTz =
         # Array.filter (_ /= "")
 
     extractHeaders acc line =
-      let
-        subj =
-          if acc.subject /= "" then acc.subject
-          else fromMaybe "" (match reSubject line >>= groupAt 1 # map String.trim)
-        tz =
-          if acc.detectedTz /= "" then acc.detectedTz
-          else fromMaybe "" (match reTimezone line >>= groupAt 1 # map String.trim)
-        to =
-          if acc.sentTo /= "" then acc.sentTo
-          else fromMaybe "" (match reSentTo line >>= groupAt 1 # map String.trim)
-      in
-        { subject: subj, detectedTz: tz, sentTo: to }
+      case match reSubject line >>= groupAt 1 # map String.trim of
+        Just s | acc.subject == "" ->
+          acc { subject = s, activeField = Just "subject" }
+        _ -> case match reTimezone line >>= groupAt 1 # map String.trim of
+          Just tz | acc.detectedTz == "" ->
+            acc { detectedTz = tz, activeField = Nothing }
+          _ -> case match reSentTo line >>= groupAt 1 # map String.trim of
+            Just to | acc.sentTo == "" ->
+              acc { sentTo = to, activeField = Just "sentTo" }
+            _ ->
+              if test reOtherHeaderOrSection line || test reHistory line then
+                acc { activeField = Nothing }
+              else case acc.activeField of
+                Just "sentTo" ->
+                  acc { sentTo = acc.sentTo <> " " <> line }
+                Just "subject" ->
+                  acc { subject = acc.subject <> " " <> line }
+                _ ->
+                  acc
 
-    headers = foldl extractHeaders { subject: "", detectedTz: "", sentTo: "" } lines
+    headers = foldl extractHeaders { subject: "", detectedTz: "", sentTo: "", activeField: Nothing } lines
 
     effectiveTz = case overrideTz >>= nonEmpty of
       Just t -> t

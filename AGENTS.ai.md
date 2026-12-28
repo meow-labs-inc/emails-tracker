@@ -33,5 +33,6 @@ Concise AI handoff notes reflecting the current repository state.
 ## Known Limitations & Pending Work
 
 - Per-RCPT tracking is not implemented yet.
-- Forwarding detection heuristics beyond provider proxy tagging are not implemented yet.
+- Handling ambiguous Mailsuite `"one of the recipients"` opens (including forwarded opens where Mailsuite loses per-recipient query parameters) and forwarding detection:
+  - Planned: Bayesian attribution over `Sent to` candidates using `recipient_behaviors` (optionally with an email-domain prior for cold start), keeping ambiguous events out of `recipient_behaviors` unless manually confirmed, and flagging opens whose detected client/proxy has zero probability across all known recipients as a possible forward / unusual client.
 - PDF extraction in the admin UI dynamically loads `pdfjs-dist` from public CDNs (`jsdelivr` with `cdnjs` fallback); pasted text and CSV work without CDN access.

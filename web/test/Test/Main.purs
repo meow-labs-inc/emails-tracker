@@ -66,6 +66,18 @@ main = do
   assertEqual { expected: Just true, actual: map _.hasSeconds (Array.index csv.events 0) }
   assertEqual { expected: Just (Just "click"), actual: map _.eventType (Array.index csv.events 1) }
 
+  -- Multi-line wrapped Sent to & Subject headers in PDF certificates
+  let wrapped = parseMailsuiteText
+        "From Jordan <jordan@example.com>\nSubject Very Long Subject\nLine Two\nMessage ID <id@example.com>\nSent on 27 Dec, 2026 at 6:45 PM\nTimezone America/Toronto\nSent to Alice <alice@example.com>, Bob <bob@example.com>,\n<carol@example.com>\nTracking history\nOpened on 27 Dec, 2026 at 6:58 PM by one of the recipients"
+        Nothing
+  assertEqual { expected: "Very Long Subject Line Two", actual: wrapped.subject }
+  assertEqual
+    { expected: "Alice <alice@example.com>, Bob <bob@example.com>, <carol@example.com>"
+    , actual: wrapped.sentTo
+    }
+  assertEqual { expected: 1, actual: Array.length wrapped.events }
+  assertEqual { expected: Just (Just "one of the recipients"), actual: map _.recipient (Array.index wrapped.events 0) }
+
   -- Verify JSON Object decoding for behaviors & nested clients maps (not Array of tuples)
   let
     googleObj =
