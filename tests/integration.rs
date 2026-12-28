@@ -367,7 +367,11 @@ fn end_to_end_worker_routing_slashes_d1_and_admin() {
     let simple = app.request("GET", "/img/simple.png", &[], None).unwrap();
     assert_eq!(simple.status, 200);
     assert_eq!(simple.header("content-type"), Some("image/png"));
-    assert_eq!(simple.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(simple.header("cache-control"), Some("max-age=60, private"));
+    assert_eq!(simple.header("x-frame-options"), Some("deny"));
+    assert_eq!(simple.header("x-robots-tag"), Some("noindex, nofollow"));
+    assert_eq!(simple.header("pragma"), None);
+    assert_eq!(simple.header("expires"), None);
     assert!(simple.body.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert_eq!(&simple.body[16..20], &5u32.to_be_bytes());
     assert_eq!(&simple.body[20..24], &3u32.to_be_bytes());

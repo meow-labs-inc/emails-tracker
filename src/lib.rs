@@ -154,18 +154,13 @@ async fn handle_img(req: Request, ctx: RouteContext<Context>) -> Result<Response
     let pixel_id = db::normalize_pixel_id(&path);
     let (content_type, body) = probe_payload(&path, &pixel_id);
     let out_headers = Headers::new();
-    out_headers.set("Expires", "Thu, 01 Jan 1970 00:00:00 GMT")?;
     out_headers.set("Content-Type", content_type)?;
-    out_headers.set("Access-Control-Allow-Origin", "*")?;
-    out_headers.set(
-        "Cache-Control",
-        "private, no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
-    )?;
-    out_headers.set("Cross-Origin-Resource-Policy", "cross-origin")?;
-    out_headers.set("Pragma", "no-cache")?;
-    out_headers.set("X-Content-Type-Options", "nosniff")?;
+    out_headers.set("Cache-Control", "max-age=60, private")?;
     out_headers.set("X-Frame-Options", "deny")?;
     out_headers.set("X-Robots-Tag", "noindex, nofollow")?;
+    if content_type != "image/png" {
+        out_headers.set("Access-Control-Allow-Origin", "*")?;
+    }
 
     Ok(Response::from_bytes(body)?.with_headers(out_headers))
 }

@@ -6,7 +6,7 @@ Concise AI handoff notes reflecting the current repository state.
 
 - Tracking worker (`worker::Router` in `src/lib.rs`):
   - Tracks only `GET`/`HEAD` on `/img/*id` (nested slashes supported) and `/go/*id` (redirects to `?to=http(s)://...`, else `204`).
-  - `/img/*id` serves payload by extension (`.woff2`, `.css`, `.svg`, default dynamically built transparent 5×3 PNG with a `tEXt` `Comment` chunk containing a 4-hex-char hash of the pixel name) with `Access-Control-Allow-Origin: *`; `OPTIONS /img/*id` returns `204` CORS preflight without recording a hit.
+  - `/img/*id` serves payload by extension (`.woff2`, `.css`, `.svg` with `Access-Control-Allow-Origin: *`, default dynamically built transparent 5×3 PNG with a `tEXt` `Comment` chunk containing a 4-hex-char hash of the pixel name) using minimal cache/security headers (`Cache-Control: max-age=60, private`, `X-Frame-Options: deny`, `X-Robots-Tag: noindex, nofollow`); `OPTIONS /img/*id` returns `204` CORS preflight without recording a hit.
   - `/card/*label` serves `CARD_HTML` without tracking; all other routes and Cloudflare ping IP `2a06:98c0:3600::103` return `204`.
   - Persists hits asynchronously via `ctx.wait_until`: auto-creates `pixels` (`pixel_id` = path without leading `/`), inserts all 15 `LogEntry` header/geo fields into `events`, optionally writes to `LOGS` KV, and sends Telegram pushes only when both `settings.tg_enabled` and `pixels.notify_tg` are enabled.
 - Admin panel & API (`/admin`, `src/admin.rs`, `src/db.rs`, `web/`):
