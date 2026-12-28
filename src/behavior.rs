@@ -311,6 +311,17 @@ mod tests {
             resolve_recipient_email(None, Some("one of the recipients"), Some(ctx)),
             None
         );
+
+        // Non-ASCII / Unicode display name resolves to exact email
+        let unicode_ctx = "Bella <bella@meow.example>, 猫 1 <cat1@meow.example>, <cat2@meow.example>";
+        assert_eq!(
+            resolve_recipient_email(None, Some("猫 1"), Some(unicode_ctx)).as_deref(),
+            Some("cat1@meow.example")
+        );
+        assert_eq!(
+            resolve_recipient_email(None, Some("cat2@meow.example"), Some(unicode_ctx)).as_deref(),
+            Some("cat2@meow.example")
+        );
     }
 
     #[test]

@@ -61,6 +61,9 @@ reTimezone = unsafeRegex "^Timezone[:\\s]+([A-Za-z0-9_/+\\-]+)$" ignoreCase
 reSentTo :: Regex
 reSentTo = unsafeRegex "^Sent\\s+to[:\\s]+(.+)$" ignoreCase
 
+reSentToBare :: Regex
+reSentToBare = unsafeRegex "^Sent\\s+to:?$" ignoreCase
+
 reOtherHeaderOrSection :: Regex
 reOtherHeaderOrSection = unsafeRegex
   "^(?:From|Message\\s+ID|Sent\\s+on|Tracking\\s+history|Page\\s+\\d+/\\d+|Email\\s+Delivery\\s+Certificate|\\d{4}\\s*©\\s*Mailsuite)(?:[:\\s]|$)"
@@ -238,28 +241,46 @@ parseMailsuiteText rawText overrideTz =
         # map (\l -> String.trim (replace reSpaces " " (replace rePua "" l)))
         # Array.filter (_ /= "")
 
+    joinNonEmpty parts =
+      String.joinWith " " (Array.filter (_ /= "") (map String.trim parts))
+
     extractHeaders acc line =
       case match reSubject line >>= groupAt 1 # map String.trim of
         Just s | acc.subject == "" ->
-          acc { subject = s, activeField = Just "subject" }
+          acc { subject = s, activeField = Just "subject", preSentTo = [] }
         _ -> case match reTimezone line >>= groupAt 1 # map String.trim of
           Just tz | acc.detectedTz == "" ->
-            acc { detectedTz = tz, activeField = Nothing }
+            acc { detectedTz = tz, activeField = Nothing, preSentTo = [] }
           _ -> case match reSentTo line >>= groupAt 1 # map String.trim of
             Just to | acc.sentTo == "" ->
-              acc { sentTo = to, activeField = Just "sentTo" }
+              acc
+                { sentTo = joinNonEmpty (Array.snoc acc.preSentTo to)
+                , activeField = Just "sentTo"
+                , preSentTo = []
+                }
             _ ->
-              if test reOtherHeaderOrSection line || test reHistory line then
-                acc { activeField = Nothing }
+              if test reSentToBare line && acc.sentTo == "" then
+                acc
+                  { sentTo = joinNonEmpty acc.preSentTo
+                  , activeField = Just "sentTo"
+                  , preSentTo = []
+                  }
+              else if test reOtherHeaderOrSection line || test reHistory line then
+                acc { activeField = Nothing, preSentTo = [] }
               else case acc.activeField of
                 Just "sentTo" ->
-                  acc { sentTo = acc.sentTo <> " " <> line }
+                  acc { sentTo = joinNonEmpty [ acc.sentTo, line ] }
                 Just "subject" ->
-                  acc { subject = acc.subject <> " " <> line }
+                  acc { subject = joinNonEmpty [ acc.subject, line ] }
                 _ ->
-                  acc
+                  -- PDF.js vertically-centered table cells can emit the first line of
+                  -- "Sent to" recipients right before the bare "Sent to" label.
+                  if acc.sentTo == "" && String.contains (Pattern "@") line then
+                    acc { preSentTo = Array.snoc acc.preSentTo line }
+                  else
+                    acc
 
-    headers = foldl extractHeaders { subject: "", detectedTz: "", sentTo: "", activeField: Nothing } lines
+    headers = foldl extractHeaders { subject: "", detectedTz: "", sentTo: "", activeField: Nothing, preSentTo: [] } lines
 
     effectiveTz = case overrideTz >>= nonEmpty of
       Just t -> t

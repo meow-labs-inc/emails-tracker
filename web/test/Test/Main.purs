@@ -78,6 +78,17 @@ main = do
   assertEqual { expected: 1, actual: Array.length wrapped.events }
   assertEqual { expected: Just (Just "one of the recipients"), actual: map _.recipient (Array.index wrapped.events 0) }
 
+  -- PDF.js vertically-centered "Sent to" label placed between wrapped recipient lines
+  let centeredSentTo = parseMailsuiteText
+        "From Jordan <jordan@example.com>\nSubject Test email\nMessage ID <id@example.com>\nSent on 27 Dec, 2026 at 6:45 PM\nTimezone America/Toronto\nAlice <alice@example.com>, 猫 1 <cat1@example.com>,\nSent to\n<carol@example.com>\nTracking history\nOpened on 27 Dec, 2026 at 8:13 PM by 猫 1"
+        Nothing
+  assertEqual
+    { expected: "Alice <alice@example.com>, 猫 1 <cat1@example.com>, <carol@example.com>"
+    , actual: centeredSentTo.sentTo
+    }
+  assertEqual { expected: 1, actual: Array.length centeredSentTo.events }
+  assertEqual { expected: Just (Just "猫 1"), actual: map _.recipient (Array.index centeredSentTo.events 0) }
+
   -- Verify JSON Object decoding for behaviors & nested clients maps (not Array of tuples)
   let
     googleObj =

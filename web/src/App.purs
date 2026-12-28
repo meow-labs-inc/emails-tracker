@@ -923,8 +923,8 @@ parseRecipientList raw =
         in
           { display: disp, email: em, raw: part }
 
-resolveBehavior :: BehaviorMap -> Maybe String -> Maybe String -> Maybe String -> Maybe RecipientBehavior
-resolveBehavior behaviors storedEmail displayOrEmail contextList =
+resolveExactEmail :: Maybe String -> Maybe String -> Maybe String -> Maybe String
+resolveExactEmail storedEmail displayOrEmail contextList =
   let
     directKey = case storedEmail >>= extractExactEmail of
       Just e -> Just e
@@ -960,8 +960,8 @@ resolveBehavior behaviors storedEmail displayOrEmail contextList =
                         _ -> Nothing
   in
     case directKey of
-      Just k -> Map.lookup k behaviors
-      Nothing -> fromContext >>= (\k -> Map.lookup k behaviors)
+      Just k -> Just k
+      Nothing -> fromContext
 
 buildConicGradient :: Array ClientBehavior -> String
 buildConicGradient clients =
@@ -1022,11 +1022,15 @@ renderBehaviorDisk b =
 renderRecipientWithBehavior :: forall m. BehaviorMap -> Maybe String -> Maybe String -> Maybe String -> H.ComponentHTML Action () m
 renderRecipientWithBehavior behaviors storedEmail labelOpt contextList =
   let
-    displayText = fromMaybe "—" labelOpt
-    beh = resolveBehavior behaviors storedEmail labelOpt contextList
+    resolvedEmail = resolveExactEmail storedEmail labelOpt contextList
+    displayText = fromMaybe (fromMaybe "—" labelOpt) resolvedEmail
+    beh = resolvedEmail >>= (\k -> Map.lookup k behaviors)
+    titleProps = case labelOpt of
+      Just raw | raw /= displayText -> [ HP.title raw ]
+      _ -> []
   in
     HH.span [ cls "recipient-with-disk" ]
-      ( [ HH.span_ [ HH.text displayText ] ]
+      ( [ HH.span titleProps [ HH.text displayText ] ]
           <> case beh of
               Just b -> [ renderBehaviorDisk b ]
               Nothing -> []
@@ -1040,10 +1044,12 @@ renderRecipientList behaviors raw =
     renderEntry idx entry =
       let
         beh = entry.email >>= (\em -> Map.lookup em behaviors)
+        shown = fromMaybe entry.raw entry.email
+        titleProps = if entry.display /= "" then [ HP.title entry.raw ] else []
         sep = if idx < lastIdx then [ HH.text ", " ] else []
       in
         HH.span [ cls "recipient-with-disk" ]
-          ( [ HH.span_ [ HH.text entry.raw ] ]
+          ( [ HH.span titleProps [ HH.text shown ] ]
               <> (case beh of
                     Just b -> [ renderBehaviorDisk b ]
                     Nothing -> [])
@@ -1455,14 +1461,15 @@ renderSavedMailsuiteCard st =
                 else if Array.null st.savedMsEvents then
                   [ HH.tr_ [ HH.td [ HP.colSpan 7, cls "muted" ] [ HH.text "No saved Mailsuite events" ] ] ]
                 else
-                  map (renderSavedMsRow st.behaviors) st.savedMsEvents
+                  map (renderSavedMsRow st.behaviors st.pixels) st.savedMsEvents
             ]
         ]
     ]
 
-renderSavedMsRow :: forall m. BehaviorMap -> MailsuiteEventRow -> H.ComponentHTML Action () m
-renderSavedMsRow behaviors r =
+renderSavedMsRow :: forall m. BehaviorMap -> Array PixelSummary -> MailsuiteEventRow -> H.ComponentHTML Action () m
+renderSavedMsRow behaviors pixels r =
   let
+    pixelRecipientCtx = r.pixelId >>= (\pid -> Array.find (\p -> p.id == pid) pixels) >>= _.recipient
     linkNode = case r.matchedEventId of
       Nothing -> HH.span [ cls "badge badge-amber" ] [ HH.text "Unmatched" ]
       Just eid ->
@@ -1481,7 +1488,7 @@ renderSavedMsRow behaviors r =
           , HH.div [ cls "small muted mono" ] [ HH.text r.timeUtc ]
           ]
       , HH.td_ [ HH.span [ cls "badge badge-muted" ] [ HH.text (fromMaybe "open" r.eventType) ] ]
-      , HH.td_ [ renderRecipientWithBehavior behaviors r.recipientEmail r.recipient Nothing ]
+      , HH.td_ [ renderRecipientWithBehavior behaviors r.recipientEmail r.recipient pixelRecipientCtx ]
       , HH.td [ cls "small col-subject" ] [ HH.text (fromMaybe "—" r.subject) ]
       , HH.td_ [ linkNode ]
       , HH.td_
