@@ -2,12 +2,17 @@ module Test.Main where
 
 import Prelude
 
+import Data.Argonaut.Core (jsonEmptyObject)
+import Data.Argonaut.Encode ((:=), (~>))
 import Data.Array as Array
+import Data.Either (Either(..))
+import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Effect (Effect)
 import Effect.Console (log)
 import Mailsuite (parseMailsuiteText)
 import Test.Assert (assertEqual)
+import Types (decodeRebuildBehaviorsResponse)
 
 sampleCertificate :: String
 sampleCertificate =
@@ -61,4 +66,40 @@ main = do
   assertEqual { expected: Just true, actual: map _.hasSeconds (Array.index csv.events 0) }
   assertEqual { expected: Just (Just "click"), actual: map _.eventType (Array.index csv.events 1) }
 
-  log "All PureScript Mailsuite parser tests passed!"
+  -- Verify JSON Object decoding for behaviors & nested clients maps (not Array of tuples)
+  let
+    googleObj =
+      "count" := 3
+        ~> "label" := "Google"
+        ~> "last_ts" := 1798397148.0
+        ~> "last_utc" := "2026-12-27T18:45:48.034Z"
+        ~> "probability" := 0.75
+        ~> jsonEmptyObject
+    appleObj =
+      "count" := 1
+        ~> "label" := "Apple Mail"
+        ~> "last_ts" := 1798390000.0
+        ~> "last_utc" := "2026-12-27T16:46:40.000Z"
+        ~> "probability" := 0.25
+        ~> jsonEmptyObject
+    aliceBehObj =
+      "email" := "Alice.Rivera+vip@Example.com"
+        ~> "total_events" := 4
+        ~> "updated_at" := "2026-12-28T05:38:24.713Z"
+        ~> "clients" := ("apple_mail" := appleObj ~> "google" := googleObj ~> jsonEmptyObject)
+        ~> jsonEmptyObject
+    rebuildJson =
+      "rebuilt_count" := 1
+        ~> "behaviors" := ("Alice.Rivera+vip@Example.com" := aliceBehObj ~> jsonEmptyObject)
+        ~> jsonEmptyObject
+  case decodeRebuildBehaviorsResponse rebuildJson of
+    Left err -> assertEqual { expected: "Right", actual: show err }
+    Right decoded -> do
+      assertEqual { expected: 1, actual: decoded.rebuiltCount }
+      case Map.lookup "Alice.Rivera+vip@Example.com" decoded.behaviors of
+        Nothing -> assertEqual { expected: "Just", actual: "Nothing" }
+        Just beh -> do
+          assertEqual { expected: 4, actual: beh.totalEvents }
+          assertEqual { expected: [ "google", "apple_mail" ], actual: map _.id beh.clients }
+
+  log "All PureScript admin tests passed!"

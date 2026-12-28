@@ -284,7 +284,7 @@ loadSettingsAndPixels = do
 
   behaviorsRes <- liftAff Api.listBehaviors
   case behaviorsRes of
-    Left _ -> pure unit
+    Left err -> pushToast ToastError ("Failed to load behaviors: " <> err)
     Right bs -> H.modify_ _ { behaviors = bs }
 
 loadSelectedEvents :: forall o m. MonadAff m => String -> Boolean -> H.HalogenM State Action () o m Unit

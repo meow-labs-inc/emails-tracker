@@ -16,6 +16,7 @@
             "either",
             "exceptions",
             "foldable-traversable",
+            "foreign-object",
             "halogen",
             "integers",
             "maybe",

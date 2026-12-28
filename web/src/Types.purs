@@ -10,6 +10,7 @@ import Data.Either (Either)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Tuple (Tuple(..))
+import Foreign.Object as Object
 
 type SettingsResponse =
   { tgEnabled :: Boolean
@@ -381,9 +382,9 @@ instance DecodeJson RecipientBehaviorCodec where
     email <- obj .: "email"
     totalEvents <- obj .: "total_events"
     updatedAt <- obj .: "updated_at"
-    clientsMap :: Map.Map String ClientBehaviorValueCodec <- obj .: "clients"
+    clientsObj :: Object.Object ClientBehaviorValueCodec <- obj .: "clients"
     let
-      entries = Map.toUnfoldable clientsMap :: Array (Tuple String ClientBehaviorValueCodec)
+      entries = Object.toUnfoldable clientsObj :: Array (Tuple String ClientBehaviorValueCodec)
       toClient (Tuple cid (ClientBehaviorValueCodec v)) =
         { id: cid
         , label: v.label
@@ -400,10 +401,30 @@ instance DecodeJson RecipientBehaviorCodec where
 
 type BehaviorMap = Map.Map String RecipientBehavior
 
+decodeBehaviorMap :: Json -> Either JsonDecodeError BehaviorMap
+decodeBehaviorMap json = do
+  raw :: Object.Object RecipientBehaviorCodec <- decodeJson json
+  let entries = Object.toUnfoldable raw :: Array (Tuple String RecipientBehaviorCodec)
+  pure $ Map.fromFoldable $ map (\(Tuple k (RecipientBehaviorCodec b)) -> Tuple k b) entries
+
 type RebuildBehaviorsResponse =
   { rebuiltCount :: Int
   , behaviors :: BehaviorMap
   }
+
+decodeBehaviorsField :: Json -> Either JsonDecodeError BehaviorMap
+decodeBehaviorsField json = do
+  obj <- decodeJson json
+  behJson <- obj .: "behaviors"
+  decodeBehaviorMap behJson
+
+decodeRebuildBehaviorsResponse :: Json -> Either JsonDecodeError RebuildBehaviorsResponse
+decodeRebuildBehaviorsResponse json = do
+  obj <- decodeJson json
+  rebuiltCount <- obj .: "rebuilt_count"
+  behJson <- obj .: "behaviors"
+  behaviors <- decodeBehaviorMap behJson
+  pure { rebuiltCount, behaviors }
 
 type UpdatePixelRequest =
   { label :: Maybe String
