@@ -6,7 +6,7 @@ Concise AI handoff notes reflecting the current repository state.
 
 - Tracking worker (`worker::Router` in `src/lib.rs`):
   - Tracks only `GET`/`HEAD` on `/img/*id` (nested slashes supported) and `/go/*id` (redirects to `?to=http(s)://...`, else `204`).
-  - `/img/*id` serves payload by extension (`.woff2`, `.css`, `.svg`, default 1×1 PNG) with `Access-Control-Allow-Origin: *`; `OPTIONS /img/*id` returns `204` CORS preflight without recording a hit.
+  - `/img/*id` serves payload by extension (`.woff2`, `.css`, `.svg`, default dynamically built transparent 5×3 PNG with a `tEXt` `Comment` chunk containing a 4-hex-char hash of the pixel name) with `Access-Control-Allow-Origin: *`; `OPTIONS /img/*id` returns `204` CORS preflight without recording a hit.
   - `/card/*label` serves `CARD_HTML` without tracking; all other routes and Cloudflare ping IP `2a06:98c0:3600::103` return `204`.
   - Persists hits asynchronously via `ctx.wait_until`: auto-creates `pixels` (`pixel_id` = path without leading `/`), inserts all 15 `LogEntry` header/geo fields into `events`, optionally writes to `LOGS` KV, and sends Telegram pushes only when both `settings.tg_enabled` and `pixels.notify_tg` are enabled.
 - Admin panel & API (`/admin`, `src/admin.rs`, `src/db.rs`, `web/`):
@@ -16,7 +16,7 @@ Concise AI handoff notes reflecting the current repository state.
 
 ## Relevant Files
 
-- `src/lib.rs`, `src/admin.rs`, `src/db.rs`, `src/telegram.rs`, `src/consts.rs` — Rust Worker, routing, D1 layer, Telegram client.
+- `src/lib.rs`, `src/admin.rs`, `src/db.rs`, `src/png.rs`, `src/telegram.rs`, `src/consts.rs` — Rust Worker, routing, D1 layer, PNG generator, Telegram client.
 - `migrations/0001_init.sql`, `migrations/0002_event_details.sql` — D1 schema (`settings`, `pixels`, `events`, `mailsuite_events`).
 - `web/` — PureScript 0.15 / Spago 1.0.6 / Halogen 7 admin UI (`web/src/`, `web/public/`, `web/test/Test/Main.purs`).
 - `tests/integration.rs` — End-to-end Rust integration test running `wrangler dev --local -c wrangler.example.toml` with isolated D1 and Static Assets.

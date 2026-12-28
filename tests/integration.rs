@@ -363,12 +363,15 @@ fn end_to_end_worker_routing_slashes_d1_and_admin() {
             .contains("GET")
     );
 
-    // Simple pixel without nested slashes
+    // Simple pixel without nested slashes (prime 5x3 PNG with per-pixel tEXt hash chunk)
     let simple = app.request("GET", "/img/simple.png", &[], None).unwrap();
     assert_eq!(simple.status, 200);
     assert_eq!(simple.header("content-type"), Some("image/png"));
     assert_eq!(simple.header("access-control-allow-origin"), Some("*"));
-    assert!(simple.body.starts_with(b"\x89PNG"));
+    assert!(simple.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(&simple.body[16..20], &5u32.to_be_bytes());
+    assert_eq!(&simple.body[20..24], &3u32.to_be_bytes());
+    assert!(simple.body.windows(12).any(|w| w == b"tEXtComment\0"));
 
     // Multi-slash path under /img/ with full proxy/client headers
     let nested_img = app
@@ -389,7 +392,12 @@ fn end_to_end_worker_routing_slashes_d1_and_admin() {
         .unwrap();
     assert_eq!(nested_img.status, 200);
     assert_eq!(nested_img.header("content-type"), Some("image/png"));
-    assert!(nested_img.body.starts_with(b"\x89PNG"));
+    assert!(nested_img.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(nested_img.body.windows(12).any(|w| w == b"tEXtComment\0"));
+    assert_ne!(
+        simple.body, nested_img.body,
+        "different pixel names should embed different tEXt hashes"
+    );
 
     // Experimental probes with slashes: .woff2, .css, .svg, and HEAD
     let woff2 = app

@@ -1,6 +1,7 @@
 mod admin;
 mod consts;
 mod db;
+mod png;
 mod telegram;
 
 use serde::Serialize;
@@ -28,7 +29,7 @@ struct LogEntry {
     referer: Option<String>,
 }
 
-fn probe_payload(path: &str) -> (&'static str, &'static [u8]) {
+fn probe_payload(path: &str, pixel_id: &str) -> (&'static str, Vec<u8>) {
     let ext = path
         .rsplit('/')
         .next()
@@ -36,13 +37,13 @@ fn probe_payload(path: &str) -> (&'static str, &'static [u8]) {
         .map(|(_, ext)| ext.to_ascii_lowercase());
 
     match ext.as_deref() {
-        Some("woff2") => ("font/woff2", &[]),
-        Some("css") => ("text/css; charset=utf-8", b"/* */"),
+        Some("woff2") => ("font/woff2", Vec::new()),
+        Some("css") => ("text/css; charset=utf-8", b"/* */".to_vec()),
         Some("svg") => (
             "image/svg+xml; charset=utf-8",
-            br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#.to_vec(),
         ),
-        _ => ("image/png", consts::PIXEL),
+        _ => ("image/png", png::transparent_pixel(pixel_id)),
     }
 }
 
@@ -150,7 +151,8 @@ async fn handle_img(req: Request, ctx: RouteContext<Context>) -> Result<Response
         return quiet_204();
     }
 
-    let (content_type, body) = probe_payload(&path);
+    let pixel_id = db::normalize_pixel_id(&path);
+    let (content_type, body) = probe_payload(&path, &pixel_id);
     let out_headers = Headers::new();
     out_headers.set("Expires", "Thu, 01 Jan 1970 00:00:00 GMT")?;
     out_headers.set("Content-Type", content_type)?;
@@ -165,7 +167,7 @@ async fn handle_img(req: Request, ctx: RouteContext<Context>) -> Result<Response
     out_headers.set("X-Frame-Options", "deny")?;
     out_headers.set("X-Robots-Tag", "noindex, nofollow")?;
 
-    Ok(Response::from_bytes(body.to_vec())?.with_headers(out_headers))
+    Ok(Response::from_bytes(body)?.with_headers(out_headers))
 }
 
 async fn handle_go(req: Request, ctx: RouteContext<Context>) -> Result<Response> {
