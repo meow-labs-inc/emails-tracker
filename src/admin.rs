@@ -322,6 +322,44 @@ async fn delete_mailsuite(req: Request, ctx: RouteContext<AdminState>) -> Result
     json_err("Specify 'id' or 'pixel_id' query parameter", 400)
 }
 
+async fn get_behaviors(req: Request, ctx: RouteContext<AdminState>) -> Result<Response> {
+    let d1 = match require_db(&ctx.env) {
+        Ok(db) => db,
+        Err(resp) => return Ok(resp),
+    };
+    let url = req.url()?;
+    let all = db::list_behaviors(&d1).await?;
+    if let Some(email) = query_param(&url, "email")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let behavior = all.get(&email);
+        return json_ok(
+            &serde_json::json!({
+                "email": email,
+                "behavior": behavior,
+            }),
+            200,
+        );
+    }
+    json_ok(&serde_json::json!({ "behaviors": all }), 200)
+}
+
+async fn rebuild_behaviors(_req: Request, ctx: RouteContext<AdminState>) -> Result<Response> {
+    let d1 = match require_db(&ctx.env) {
+        Ok(db) => db,
+        Err(resp) => return Ok(resp),
+    };
+    let behaviors = db::rebuild_behaviors(&d1).await?;
+    json_ok(
+        &serde_json::json!({
+            "rebuilt_count": behaviors.len(),
+            "behaviors": behaviors,
+        }),
+        200,
+    )
+}
+
 pub(crate) async fn handle(req: Request, env: Env) -> Result<Response> {
     let admin_token = get_admin_token(&env);
     if let Some(ref token) = admin_token
@@ -360,6 +398,8 @@ pub(crate) async fn handle(req: Request, env: Env) -> Result<Response> {
         .post_async("/admin/api/mailsuite/match", match_mailsuite)
         .get_async("/admin/api/mailsuite", list_mailsuite)
         .delete_async("/admin/api/mailsuite", delete_mailsuite)
+        .get_async("/admin/api/behaviors", get_behaviors)
+        .post_async("/admin/api/behaviors/rebuild", rebuild_behaviors)
         .or_else_any_method("/admin/api/*rest", |_, _| json_err("Not found", 404))
         .run(req, env)
         .await

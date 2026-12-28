@@ -5,8 +5,11 @@ import Prelude
 import Api as Api
 import Data.Array as Array
 import Data.Either (Either(..))
+import Data.Foldable (foldl)
 import Data.Int as Int
+import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Number as Number
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
@@ -28,7 +31,9 @@ import Interop
   )
 import Mailsuite (parseMailsuiteText)
 import Types
-  ( EventRow
+  ( BehaviorMap
+  , ClientBehavior
+  , EventRow
   , EventWithMatch
   , IncomingMailsuiteEvent
   , MailsuiteEventRow
@@ -37,6 +42,7 @@ import Types
   , PixelRow
   , PixelSummary
   , ProviderTag
+  , RecipientBehavior
   )
 import Web.Event.Event (Event, EventType(..), preventDefault, stopPropagation)
 import Web.File.File as File
@@ -68,6 +74,8 @@ type State =
   , events :: Array EventWithMatch
   , eventsTotal :: Int
   , expandedUaIds :: Set.Set Int
+  , behaviors :: BehaviorMap
+  , rebuildingBehaviors :: Boolean
   -- Mailsuite tab
   , msPixelId :: String
   , msWindowStr :: String
@@ -125,6 +133,7 @@ data Action
   | SetSavedMsFilter String
   | LoadSavedMailsuite
   | DeleteMailsuiteEvent Int
+  | RebuildBehaviors
 
 defaultFileStatus :: String
 defaultFileStatus =
@@ -145,6 +154,8 @@ initialState =
   , events: []
   , eventsTotal: 0
   , expandedUaIds: Set.empty
+  , behaviors: Map.empty
+  , rebuildingBehaviors: false
   , msPixelId: ""
   , msWindowStr: "120"
   , msRawText: ""
@@ -270,6 +281,11 @@ loadSettingsAndPixels = do
   case pixelsRes of
     Left err -> pushToast ToastError ("Failed to load pixels: " <> err)
     Right ps -> H.modify_ _ { pixels = ps, pixelsLoaded = true }
+
+  behaviorsRes <- liftAff Api.listBehaviors
+  case behaviorsRes of
+    Left _ -> pure unit
+    Right bs -> H.modify_ _ { behaviors = bs }
 
 loadSelectedEvents :: forall o m. MonadAff m => String -> Boolean -> H.HalogenM State Action () o m Unit
 loadSelectedEvents pixelId append = do
@@ -527,6 +543,16 @@ handleAction = case _ of
           Nothing -> pure unit
         pushToast ToastSuccess "Record deleted"
 
+  RebuildBehaviors -> do
+    H.modify_ _ { rebuildingBehaviors = true }
+    res <- liftAff Api.rebuildBehaviors
+    H.modify_ _ { rebuildingBehaviors = false }
+    case res of
+      Left err -> pushToast ToastError ("Failed to rebuild behaviors: " <> err)
+      Right out -> do
+        H.modify_ _ { behaviors = out.behaviors }
+        pushToast ToastSuccess ("Rebuilt behaviors for " <> show out.rebuiltCount <> " recipients")
+
 -- ============================================================================
 -- View
 -- ============================================================================
@@ -665,7 +691,7 @@ renderPixelRow st p =
       else "Global Telegram notifications are OFF"
     metaNodes = Array.catMaybes
       [ map (\l -> HH.div_ [ HH.text l ]) p.label
-      , map (\r -> HH.div [ cls "small muted" ] [ HH.text r ]) p.recipient
+      , map (\r -> HH.div [ cls "small muted recipient-list" ] (renderRecipientList st.behaviors r)) p.recipient
       ]
   in
     HH.tr
@@ -804,7 +830,7 @@ renderEventsCard st pid =
                   if Array.null st.events then
                     [ HH.tr_ [ HH.td [ HP.colSpan 6, cls "muted" ] [ HH.text "No events" ] ] ]
                   else
-                    map (renderEventRow st.expandedUaIds) st.events
+                    map (renderEventRow st.behaviors (st.selectedPixelMeta >>= _.recipient) st.expandedUaIds) st.events
               ]
           ]
       , if hasMore then
@@ -828,6 +854,205 @@ renderProxyList ev =
       HH.div [ cls "kv-list" ] $
         map (\(Tuple k v) -> HH.div [ cls "kv-item mono" ] [ HH.span [ cls "kv-key" ] [ HH.text (k <> ":") ], HH.text v ]) items
 
+clientColor :: String -> String
+clientColor = case _ of
+  "google" -> "#93c5fd"
+  "yahoo" -> "#c4b5fd"
+  "apple_mpp" -> "#fda4af"
+  "apple_mail" -> "#fdba74"
+  "proton" -> "#a5b4fc"
+  "outlook" -> "#67e8f9"
+  "fastmail" -> "#6ee7b7"
+  "yandex" -> "#fde68a"
+  "mailru" -> "#5eead4"
+  "ddg" -> "#fca5a5"
+  "gmail_ui" -> "#cbd5e1"
+  "bot" -> "#f0abfc"
+  _ -> "#94a3b8"
+
+fmtPct :: Number -> String
+fmtPct prob =
+  let
+    tenths = Int.round (prob * 1000.0)
+    whole = tenths / 10
+    rem = tenths `mod` 10
+  in
+    if rem == 0 then show whole <> "%"
+    else show whole <> "." <> show rem <> "%"
+
+isEmailLike :: String -> Boolean
+isEmailLike s =
+  if s == "" || String.contains (Pattern " ") s then false
+  else case String.split (Pattern "@") s of
+    [ local, domain ] -> local /= "" && domain /= "" && String.contains (Pattern ".") domain
+    _ -> false
+
+-- Extracts exact email without canonicalization (preserves case, dots, and +tags)
+extractExactEmail :: String -> Maybe String
+extractExactEmail raw =
+  let
+    trimmed = String.trim raw
+  in
+    case String.indexOf (Pattern "<") trimmed of
+      Just lt ->
+        let afterLt = String.drop (lt + 1) trimmed
+        in case String.indexOf (Pattern ">") afterLt of
+          Just gt ->
+            let inner = String.trim (String.take gt afterLt)
+            in if isEmailLike inner then Just inner else Nothing
+          Nothing -> Nothing
+      Nothing ->
+        let
+          tokens = String.split (Pattern " ") trimmed
+            # map (String.trim <<< String.replaceAll (Pattern ",") (String.Replacement "") <<< String.replaceAll (Pattern ";") (String.Replacement ""))
+        in
+          Array.find isEmailLike tokens
+
+parseRecipientList :: String -> Array { display :: String, email :: Maybe String, raw :: String }
+parseRecipientList raw =
+  String.split (Pattern ",") raw
+    # Array.concatMap (String.split (Pattern ";"))
+    # map String.trim
+    # Array.filter (_ /= "")
+    # map \part ->
+        let
+          em = extractExactEmail part
+          disp = case String.indexOf (Pattern "<") part of
+            Just lt -> String.trim (String.take lt part)
+            Nothing -> ""
+        in
+          { display: disp, email: em, raw: part }
+
+resolveBehavior :: BehaviorMap -> Maybe String -> Maybe String -> Maybe String -> Maybe RecipientBehavior
+resolveBehavior behaviors storedEmail displayOrEmail contextList =
+  let
+    directKey = case storedEmail >>= extractExactEmail of
+      Just e -> Just e
+      Nothing -> displayOrEmail >>= extractExactEmail
+    fromContext = case contextList of
+      Nothing -> Nothing
+      Just ctx ->
+        let
+          entries = parseRecipientList ctx
+          withEmail = Array.mapMaybe (\e -> map (\em -> { display: e.display, email: em }) e.email) entries
+          q = String.toLower (String.trim (fromMaybe "" displayOrEmail))
+        in
+          if q == "" || q == "one of the recipients" || q == "unknown" then
+            case withEmail of
+              [ single ] -> Just single.email
+              _ -> Nothing
+          else
+            let
+              exact = Array.filter (\e -> String.toLower e.display == q) withEmail
+            in
+              case exact of
+                [ m ] -> Just m.email
+                _ ->
+                  let
+                    partial = Array.filter
+                      (\e -> String.contains (Pattern q) (String.toLower e.display) || String.toLower (fromMaybe "" (Array.head (String.split (Pattern "@") e.email))) == q)
+                      withEmail
+                  in
+                    case partial of
+                      [ m ] -> Just m.email
+                      _ -> case withEmail of
+                        [ single ] -> Just single.email
+                        _ -> Nothing
+  in
+    case directKey of
+      Just k -> Map.lookup k behaviors
+      Nothing -> fromContext >>= (\k -> Map.lookup k behaviors)
+
+buildConicGradient :: Array ClientBehavior -> String
+buildConicGradient clients =
+  let
+    step acc c =
+      let
+        start = acc.pct
+        end = Number.min 100.0 (start + c.probability * 100.0)
+        seg = clientColor c.id <> " " <> show start <> "% " <> show end <> "%"
+      in
+        { pct: end, segs: Array.snoc acc.segs seg }
+    res = foldl step { pct: 0.0, segs: [] } clients
+  in
+    if Array.null res.segs then "conic-gradient(#94a3b8 0% 100%)"
+    else "conic-gradient(" <> String.joinWith ", " res.segs <> ")"
+
+renderBehaviorDisk :: forall m. RecipientBehavior -> H.ComponentHTML Action () m
+renderBehaviorDisk b =
+  let
+    grad = buildConicGradient b.clients
+    nativeSummary =
+      b.email <> " (" <> show b.totalEvents <> " matched)\n"
+        <> String.joinWith "\n"
+            (map (\c -> c.label <> ": " <> fmtPct c.probability <> " (last: " <> formatLocalTime c.lastUtc <> ")") b.clients)
+  in
+    HH.span
+      [ cls "behavior-wrap"
+      , HP.tabIndex 0
+      , HP.title nativeSummary
+      ]
+      [ HH.span
+          [ cls "behavior-disk"
+          , HP.attr (H.AttrName "style") ("background: " <> grad <> ";")
+          ]
+          []
+      , HH.div [ cls "behavior-tip" ]
+          [ HH.div [ cls "behavior-tip-header" ]
+              [ HH.span [ cls "mono" ] [ HH.text b.email ]
+              , HH.span [ cls "muted" ] [ HH.text (" · " <> show b.totalEvents) ]
+              ]
+          , HH.div [ cls "behavior-tip-rows" ] $
+              map renderTipRow b.clients
+          ]
+      ]
+  where
+  renderTipRow c =
+    HH.div [ cls "behavior-tip-row" ]
+      [ HH.span
+          [ cls "behavior-tip-dot"
+          , HP.attr (H.AttrName "style") ("background: " <> clientColor c.id <> ";")
+          ]
+          []
+      , HH.span [ cls "behavior-tip-label" ] [ HH.text c.label ]
+      , HH.span [ cls "behavior-tip-pct mono" ] [ HH.text (fmtPct c.probability) ]
+      , HH.span [ cls "behavior-tip-time muted" ] [ HH.text (formatLocalTime c.lastUtc) ]
+      ]
+
+renderRecipientWithBehavior :: forall m. BehaviorMap -> Maybe String -> Maybe String -> Maybe String -> H.ComponentHTML Action () m
+renderRecipientWithBehavior behaviors storedEmail labelOpt contextList =
+  let
+    displayText = fromMaybe "—" labelOpt
+    beh = resolveBehavior behaviors storedEmail labelOpt contextList
+  in
+    HH.span [ cls "recipient-with-disk" ]
+      ( [ HH.span_ [ HH.text displayText ] ]
+          <> case beh of
+              Just b -> [ renderBehaviorDisk b ]
+              Nothing -> []
+      )
+
+renderRecipientList :: forall m. BehaviorMap -> String -> Array (H.ComponentHTML Action () m)
+renderRecipientList behaviors raw =
+  let
+    entries = parseRecipientList raw
+    lastIdx = Array.length entries - 1
+    renderEntry idx entry =
+      let
+        beh = entry.email >>= (\em -> Map.lookup em behaviors)
+        sep = if idx < lastIdx then [ HH.text ", " ] else []
+      in
+        HH.span [ cls "recipient-with-disk" ]
+          ( [ HH.span_ [ HH.text entry.raw ] ]
+              <> (case beh of
+                    Just b -> [ renderBehaviorDisk b ]
+                    Nothing -> [])
+              <> sep
+          )
+  in
+    if Array.null entries then [ HH.text raw ]
+    else Array.mapWithIndex renderEntry entries
+
 renderProviderTags :: forall m. Array ProviderTag -> H.ComponentHTML Action () m
 renderProviderTags tags =
   if Array.null tags then HH.text ""
@@ -835,8 +1060,8 @@ renderProviderTags tags =
     HH.div [ cls "provider-tags" ] $
       map (\t -> HH.span [ cls ("provider-tag tag-" <> t.id) ] [ HH.text t.label ]) tags
 
-renderEventRow :: forall m. Set.Set Int -> EventWithMatch -> H.ComponentHTML Action () m
-renderEventRow expanded ev =
+renderEventRow :: forall m. BehaviorMap -> Maybe String -> Set.Set Int -> EventWithMatch -> H.ComponentHTML Action () m
+renderEventRow behaviors pixelRecipientCtx expanded ev =
   let
     isExp = Set.member ev.id expanded
     msNode = case ev.msId of
@@ -848,7 +1073,8 @@ renderEventRow expanded ev =
         in
           HH.div [ HP.title (fromMaybe "" ev.msSubject) ]
             [ HH.span [ cls "badge badge-green" ] [ HH.text (evType <> " " <> fmtDelta delta) ]
-            , HH.div [ cls "ms-recipient" ] [ HH.text (fromMaybe "Unknown" ev.msRecipient) ]
+            , HH.div [ cls "ms-recipient" ]
+                [ renderRecipientWithBehavior behaviors ev.msRecipientEmail (Just (fromMaybe "Unknown" ev.msRecipient)) pixelRecipientCtx ]
             , HH.div [ cls "small muted mono" ] [ HH.text (fromMaybe "" ev.msTimeUtc) ]
             ]
     ispLine = case ev.isp of
@@ -910,6 +1136,13 @@ renderMailsuiteTab st =
                   , HH.div [ cls "small muted" ]
                       [ HH.text "Upload a Mailsuite Email Delivery Certificate PDF, CSV, or paste tracking history text, and specify the target pixel name manually." ]
                   ]
+              , HH.button
+                  [ cls "btn btn-sm"
+                  , HP.disabled st.rebuildingBehaviors
+                  , HP.title "Idempotently recompute recipient behavior probabilities from all matched Mailsuite events"
+                  , HE.onClick \_ -> RebuildBehaviors
+                  ]
+                  [ HH.text (if st.rebuildingBehaviors then "Rebuilding..." else "↻ Rebuild Behaviors") ]
               ]
           , HH.div [ cls "grid-2" ]
               [ HH.div [ cls "field" ]
@@ -1045,7 +1278,7 @@ renderMailsuiteTab st =
           ]
       , case st.msResult of
           Nothing -> HH.text ""
-          Just res -> renderMatchResultsCard st.expandedUaIds res
+          Just res -> renderMatchResultsCard st.behaviors (nonEmpty st.msSentTo) st.expandedUaIds res
       , renderSavedMailsuiteCard st
       ]
   where
@@ -1057,8 +1290,8 @@ renderMailsuiteTab st =
       ]
       [ HH.text label ]
 
-renderMatchResultsCard :: forall m. Set.Set Int -> MatchResponse -> H.ComponentHTML Action () m
-renderMatchResultsCard expanded res =
+renderMatchResultsCard :: forall m. BehaviorMap -> Maybe String -> Set.Set Int -> MatchResponse -> H.ComponentHTML Action () m
+renderMatchResultsCard behaviors sentToCtx expanded res =
   HH.div [ cls "card" ]
     [ HH.div [ cls "card-header" ]
         [ HH.h2 [ cls "card-title" ]
@@ -1108,7 +1341,7 @@ renderMatchResultsCard expanded res =
                     , HH.th_ [ HH.text "Matched Pixel Event (Time, IP, Geo, ISP)" ]
                     ]
                 ]
-            , HH.tbody_ (map (renderMatchedItemRow expanded) res.items)
+            , HH.tbody_ (map (renderMatchedItemRow behaviors sentToCtx expanded) res.items)
             ]
         ]
     ]
@@ -1119,8 +1352,8 @@ renderMatchResultsCard expanded res =
       , HH.div [ cls "stat-label" ] [ HH.text lbl ]
       ]
 
-renderMatchedItemRow :: forall m. Set.Set Int -> MatchedItem -> H.ComponentHTML Action () m
-renderMatchedItemRow expanded item =
+renderMatchedItemRow :: forall m. BehaviorMap -> Maybe String -> Set.Set Int -> MatchedItem -> H.ComponentHTML Action () m
+renderMatchedItemRow behaviors sentToCtx expanded item =
   let
     inc = item.incoming
     statusNode = case item.status of
@@ -1140,7 +1373,7 @@ renderMatchedItemRow expanded item =
           , HH.div [ cls "small muted mono" ] [ HH.text inc.timeUtc ]
           ]
       , HH.td_ [ HH.span [ cls "badge badge-muted" ] [ HH.text (fromMaybe "open" inc.eventType) ] ]
-      , HH.td_ [ HH.text (fromMaybe "—" inc.recipient) ]
+      , HH.td_ [ renderRecipientWithBehavior behaviors Nothing inc.recipient sentToCtx ]
       , HH.td [ cls "mono" ] [ HH.text (fmtDelta item.deltaSecs) ]
       , HH.td_ [ evNode ]
       ]
@@ -1222,13 +1455,13 @@ renderSavedMailsuiteCard st =
                 else if Array.null st.savedMsEvents then
                   [ HH.tr_ [ HH.td [ HP.colSpan 7, cls "muted" ] [ HH.text "No saved Mailsuite events" ] ] ]
                 else
-                  map renderSavedMsRow st.savedMsEvents
+                  map (renderSavedMsRow st.behaviors) st.savedMsEvents
             ]
         ]
     ]
 
-renderSavedMsRow :: forall m. MailsuiteEventRow -> H.ComponentHTML Action () m
-renderSavedMsRow r =
+renderSavedMsRow :: forall m. BehaviorMap -> MailsuiteEventRow -> H.ComponentHTML Action () m
+renderSavedMsRow behaviors r =
   let
     linkNode = case r.matchedEventId of
       Nothing -> HH.span [ cls "badge badge-amber" ] [ HH.text "Unmatched" ]
@@ -1248,7 +1481,7 @@ renderSavedMsRow r =
           , HH.div [ cls "small muted mono" ] [ HH.text r.timeUtc ]
           ]
       , HH.td_ [ HH.span [ cls "badge badge-muted" ] [ HH.text (fromMaybe "open" r.eventType) ] ]
-      , HH.td_ [ HH.text (fromMaybe "—" r.recipient) ]
+      , HH.td_ [ renderRecipientWithBehavior behaviors r.recipientEmail r.recipient Nothing ]
       , HH.td [ cls "small col-subject" ] [ HH.text (fromMaybe "—" r.subject) ]
       , HH.td_ [ linkNode ]
       , HH.td_

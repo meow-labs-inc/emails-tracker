@@ -5,8 +5,11 @@ import Prelude
 import Data.Argonaut.Core (Json, jsonEmptyObject)
 import Data.Argonaut.Decode (class DecodeJson, JsonDecodeError, decodeJson, (.:), (.:?))
 import Data.Argonaut.Encode (class EncodeJson, (:=), (~>))
+import Data.Array as Array
 import Data.Either (Either)
+import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Tuple (Tuple(..))
 
 type SettingsResponse =
   { tgEnabled :: Boolean
@@ -162,6 +165,7 @@ type EventWithMatch =
   , msTs :: Maybe Number
   , msTimeUtc :: Maybe String
   , msRecipient :: Maybe String
+  , msRecipientEmail :: Maybe String
   , msSubject :: Maybe String
   , msEventType :: Maybe String
   }
@@ -196,12 +200,13 @@ instance DecodeJson EventWithMatchCodec where
     msTs <- obj .:? "ms_ts"
     msTimeUtc <- obj .:? "ms_time_utc"
     msRecipient <- obj .:? "ms_recipient"
+    msRecipientEmail <- obj .:? "ms_recipient_email"
     msSubject <- obj .:? "ms_subject"
     msEventType <- obj .:? "ms_event_type"
     pure $ EventWithMatchCodec
       { id, pixelId, ts, timeUtc, path, ip, xff, xrip, via, forwarded
       , country, region, city, postal, isp, asn, lang, ua, referer, tags
-      , msId, msTs, msTimeUtc, msRecipient, msSubject, msEventType
+      , msId, msTs, msTimeUtc, msRecipient, msRecipientEmail, msSubject, msEventType
       }
 
 type EventsResponse =
@@ -306,6 +311,7 @@ type MailsuiteEventRow =
   , ts :: Number
   , timeUtc :: String
   , recipient :: Maybe String
+  , recipientEmail :: Maybe String
   , subject :: Maybe String
   , eventType :: Maybe String
   , matchedEventId :: Maybe Int
@@ -323,6 +329,7 @@ instance DecodeJson MailsuiteEventRowCodec where
     ts <- obj .: "ts"
     timeUtc <- obj .: "time_utc"
     recipient <- obj .:? "recipient"
+    recipientEmail <- obj .:? "recipient_email"
     subject <- obj .:? "subject"
     eventType <- obj .:? "event_type"
     matchedEventId <- obj .:? "matched_event_id"
@@ -330,7 +337,73 @@ instance DecodeJson MailsuiteEventRowCodec where
     eventTimeUtc <- obj .:? "event_time_utc"
     eventIp <- obj .:? "event_ip"
     pure $ MailsuiteEventRowCodec
-      { id, ts, timeUtc, recipient, subject, eventType, matchedEventId, pixelId, eventTimeUtc, eventIp }
+      { id, ts, timeUtc, recipient, recipientEmail, subject, eventType, matchedEventId, pixelId, eventTimeUtc, eventIp }
+
+type ClientBehavior =
+  { id :: String
+  , label :: String
+  , count :: Int
+  , probability :: Number
+  , lastTs :: Number
+  , lastUtc :: String
+  }
+
+newtype ClientBehaviorValueCodec = ClientBehaviorValueCodec
+  { label :: String
+  , count :: Int
+  , probability :: Number
+  , lastTs :: Number
+  , lastUtc :: String
+  }
+
+instance DecodeJson ClientBehaviorValueCodec where
+  decodeJson json = do
+    obj <- decodeJson json
+    label <- obj .: "label"
+    count <- obj .: "count"
+    probability <- obj .: "probability"
+    lastTs <- obj .: "last_ts"
+    lastUtc <- obj .: "last_utc"
+    pure $ ClientBehaviorValueCodec { label, count, probability, lastTs, lastUtc }
+
+type RecipientBehavior =
+  { email :: String
+  , totalEvents :: Int
+  , clients :: Array ClientBehavior
+  , updatedAt :: String
+  }
+
+newtype RecipientBehaviorCodec = RecipientBehaviorCodec RecipientBehavior
+
+instance DecodeJson RecipientBehaviorCodec where
+  decodeJson json = do
+    obj <- decodeJson json
+    email <- obj .: "email"
+    totalEvents <- obj .: "total_events"
+    updatedAt <- obj .: "updated_at"
+    clientsMap :: Map.Map String ClientBehaviorValueCodec <- obj .: "clients"
+    let
+      entries = Map.toUnfoldable clientsMap :: Array (Tuple String ClientBehaviorValueCodec)
+      toClient (Tuple cid (ClientBehaviorValueCodec v)) =
+        { id: cid
+        , label: v.label
+        , count: v.count
+        , probability: v.probability
+        , lastTs: v.lastTs
+        , lastUtc: v.lastUtc
+        }
+      clients =
+        Array.sortBy
+          (\a b -> compare b.probability a.probability <> compare b.lastTs a.lastTs)
+          (map toClient entries)
+    pure $ RecipientBehaviorCodec { email, totalEvents, clients, updatedAt }
+
+type BehaviorMap = Map.Map String RecipientBehavior
+
+type RebuildBehaviorsResponse =
+  { rebuiltCount :: Int
+  , behaviors :: BehaviorMap
+  }
 
 type UpdatePixelRequest =
   { label :: Maybe String

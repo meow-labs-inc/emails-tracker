@@ -695,6 +695,153 @@ fn end_to_end_worker_routing_slashes_d1_and_admin() {
         "{all_tag_ids:?}"
     );
 
+    // ------------------------------------------------------------------
+    // 6. Recipient behaviors: updated on Mailsuite match, exact email key, idempotent rebuild
+    // ------------------------------------------------------------------
+    let proxy_ts = proxy_events[0]["ts"].as_i64().unwrap();
+    let proxy_utc = proxy_events[0]["time_utc"].as_str().unwrap();
+    let beh_commit = app.admin_request(
+        "POST",
+        "/admin/api/mailsuite/match",
+        Some(&json!({
+            "pixel_id": "img/2026/12/proxy-check.png",
+            "window_secs": 120,
+            "commit": true,
+            "update_pixel_meta": true,
+            "sent_to": "Bella Cat <Bella.Cat+vip@Example.com>, Jack Cat <jack@example.com>",
+            "events": [
+                {
+                    "ts": proxy_ts,
+                    "time_utc": proxy_utc,
+                    "recipient": "Bella Cat",
+                    "event_type": "open",
+                    "has_seconds": true
+                },
+                {
+                    "ts": proxy_ts,
+                    "time_utc": proxy_utc,
+                    "recipient": "Bella.Cat+vip@Example.com",
+                    "event_type": "open",
+                    "has_seconds": true
+                },
+                {
+                    "ts": proxy_ts,
+                    "time_utc": proxy_utc,
+                    "recipient": "bella.cat+vip@example.com",
+                    "event_type": "open",
+                    "has_seconds": true
+                }
+            ]
+        })),
+    );
+    assert_eq!(beh_commit.status, 200);
+    assert_eq!(beh_commit.json()["inserted_count"], 3);
+
+    // Exact email key without canonicalization: uppercase & lowercase keys must remain separate
+    let beh_list = app.admin_request("GET", "/admin/api/behaviors", None);
+    assert_eq!(beh_list.status, 200);
+    let beh_map = beh_list.json()["behaviors"].as_object().unwrap().clone();
+    assert!(
+        beh_map.contains_key("Bella.Cat+vip@Example.com"),
+        "missing exact-case email key in {beh_map:?}"
+    );
+    assert!(
+        beh_map.contains_key("bella.cat+vip@example.com"),
+        "missing lowercase distinct email key in {beh_map:?}"
+    );
+    let bella_beh = &beh_map["Bella.Cat+vip@Example.com"];
+    assert_eq!(bella_beh["total_events"], 2);
+    let prob_sum: f64 = bella_beh["clients"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v["probability"].as_f64().unwrap())
+        .sum();
+    assert!((prob_sum - 1.0).abs() < 1e-6, "prob_sum={prob_sum}");
+
+    // Single-email lookup via ?email=...
+    let beh_one = app.admin_request(
+        "GET",
+        "/admin/api/behaviors?email=Bella.Cat%2Bvip%40Example.com",
+        None,
+    );
+    assert_eq!(beh_one.status, 200);
+    assert_eq!(beh_one.json()["behavior"]["total_events"], 2);
+
+    // Separate rebuild endpoint must be idempotent across repeated invocations
+    let rebuild1 = app.admin_request("POST", "/admin/api/behaviors/rebuild", None);
+    assert_eq!(rebuild1.status, 200);
+    let r1 = rebuild1.json();
+    assert_eq!(r1["rebuilt_count"], 2);
+
+    let rebuild2 = app.admin_request("POST", "/admin/api/behaviors/rebuild", None);
+    assert_eq!(rebuild2.status, 200);
+    let r2 = rebuild2.json();
+    assert_eq!(r2["rebuilt_count"], 2);
+    assert_eq!(
+        r1["behaviors"]["Bella.Cat+vip@Example.com"]["clients"],
+        r2["behaviors"]["Bella.Cat+vip@Example.com"]["clients"]
+    );
+    assert_eq!(
+        r1["behaviors"]["bella.cat+vip@example.com"]["clients"],
+        r2["behaviors"]["bella.cat+vip@example.com"]["clients"]
+    );
+
+    // Also match a second pixel for an unrelated recipient to prove per-email updates stay isolated
+    let simple_ev_resp = app.admin_request(
+        "GET",
+        "/admin/api/events?pixel_id=img%2Fsimple.png",
+        None,
+    );
+    let simple_ev = &simple_ev_resp.json()["events"][0];
+    let simple_commit = app.admin_request(
+        "POST",
+        "/admin/api/mailsuite/match",
+        Some(&json!({
+            "pixel_id": "img/simple.png",
+            "window_secs": 120,
+            "commit": true,
+            "events": [{
+                "ts": simple_ev["ts"],
+                "time_utc": simple_ev["time_utc"],
+                "recipient": "Jack@Proton.me",
+                "event_type": "open",
+                "has_seconds": true
+            }]
+        })),
+    );
+    assert_eq!(simple_commit.status, 200);
+    let beh_with_jack = app.admin_request("GET", "/admin/api/behaviors", None);
+    assert_eq!(
+        beh_with_jack.json()["behaviors"].as_object().unwrap().len(),
+        3
+    );
+
+    // Clearing Mailsuite matches for proxy-check removes Bella's entries while keeping Jack intact
+    let clear_proxy_ms = app.admin_request(
+        "DELETE",
+        "/admin/api/mailsuite?pixel_id=img%2F2026%2F12%2Fproxy-check.png",
+        None,
+    );
+    assert_eq!(clear_proxy_ms.status, 200);
+    let beh_after_clear = app.admin_request("GET", "/admin/api/behaviors", None);
+    let remaining = beh_after_clear.json()["behaviors"]
+        .as_object()
+        .unwrap()
+        .clone();
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining.contains_key("Jack@Proton.me"));
+
+    // Clean up Jack's match too
+    let clear_simple_ms = app.admin_request(
+        "DELETE",
+        "/admin/api/mailsuite?pixel_id=img%2Fsimple.png",
+        None,
+    );
+    assert_eq!(clear_simple_ms.status, 200);
+    let beh_empty = app.admin_request("GET", "/admin/api/behaviors", None);
+    assert_eq!(beh_empty.json()["behaviors"].as_object().unwrap().len(), 0);
+
     // Unknown API route returns 404 JSON
     let not_found = app.admin_request("GET", "/admin/api/does-not-exist", None);
     assert_eq!(not_found.status, 404);

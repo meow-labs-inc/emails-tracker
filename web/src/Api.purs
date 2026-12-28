@@ -8,6 +8,8 @@ module Api
   , listMailsuite
   , deleteMailsuiteById
   , clearMailsuiteForPixel
+  , listBehaviors
+  , rebuildBehaviors
   ) where
 
 import Prelude
@@ -18,6 +20,7 @@ import Data.Argonaut.Decode (JsonDecodeError, decodeJson, printJsonDecodeError, 
 import Data.Argonaut.Encode ((:=), (~>))
 import Data.Bifunctor (lmap)
 import Data.Either (Either(..))
+import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Nullable (Nullable, toNullable)
 import Effect (Effect)
@@ -25,7 +28,8 @@ import Effect.Aff (Aff, attempt)
 import Effect.Exception (message)
 import Interop (encodeURIComponent)
 import Types
-  ( EventWithMatchCodec(..)
+  ( BehaviorMap
+  , EventWithMatchCodec(..)
   , EventsResponse
   , MailsuiteEventRow
   , MailsuiteEventRowCodec(..)
@@ -36,6 +40,8 @@ import Types
   , PixelRowCodec(..)
   , PixelSummary
   , PixelSummaryCodec(..)
+  , RebuildBehaviorsResponse
+  , RecipientBehaviorCodec(..)
   , SettingsResponse
   , UpdatePixelRequest
   , decodeSettingsResponse
@@ -157,3 +163,22 @@ clearMailsuiteForPixel :: String -> Aff (Either String Unit)
 clearMailsuiteForPixel pixelId = do
   res <- requestJson "DELETE" ("/admin/api/mailsuite?pixel_id=" <> encodeURIComponent pixelId) Nothing
   pure $ void res
+
+listBehaviors :: Aff (Either String BehaviorMap)
+listBehaviors =
+  decodeWith decode <$> requestJson "GET" "/admin/api/behaviors" Nothing
+  where
+  decode json = do
+    obj <- decodeJson json
+    raw :: Map.Map String RecipientBehaviorCodec <- obj .: "behaviors"
+    pure $ map (\(RecipientBehaviorCodec b) -> b) raw
+
+rebuildBehaviors :: Aff (Either String RebuildBehaviorsResponse)
+rebuildBehaviors =
+  decodeWith decode <$> requestJson "POST" "/admin/api/behaviors/rebuild" Nothing
+  where
+  decode json = do
+    obj <- decodeJson json
+    rebuiltCount <- obj .: "rebuilt_count"
+    raw :: Map.Map String RecipientBehaviorCodec <- obj .: "behaviors"
+    pure { rebuiltCount, behaviors: map (\(RecipientBehaviorCodec b) -> b) raw }

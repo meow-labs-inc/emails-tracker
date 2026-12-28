@@ -1,7 +1,8 @@
 use crate::LogEntry;
+use crate::behavior::{self, ClientBehavior, MatchedSample, RecipientBehavior};
 use crate::proxy::{self, ProviderTag};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
@@ -79,6 +80,7 @@ pub(crate) struct EventWithMatch {
     pub ms_ts: Option<i64>,
     pub ms_time_utc: Option<String>,
     pub ms_recipient: Option<String>,
+    pub ms_recipient_email: Option<String>,
     pub ms_subject: Option<String>,
     pub ms_event_type: Option<String>,
 }
@@ -89,6 +91,7 @@ pub(crate) struct MailsuiteEventRow {
     pub ts: i64,
     pub time_utc: String,
     pub recipient: Option<String>,
+    pub recipient_email: Option<String>,
     pub subject: Option<String>,
     pub event_type: Option<String>,
     pub matched_event_id: Option<i64>,
@@ -154,6 +157,37 @@ struct ExistingMsRow {
     recipient: Option<String>,
     event_type: Option<String>,
     matched_event_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct BehaviorDbRow {
+    email: String,
+    total_events: i64,
+    clients_json: String,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct BehaviorSampleRow {
+    ms_id: i64,
+    ms_recipient: Option<String>,
+    ms_recipient_email: Option<String>,
+    pixel_recipient: Option<String>,
+    event_ts: i64,
+    event_time_utc: String,
+    ip: Option<String>,
+    xrip: Option<String>,
+    asn: Option<i64>,
+    isp: Option<String>,
+    ua: Option<String>,
+    referer: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MsRecipientLookupRow {
+    ms_recipient: Option<String>,
+    ms_recipient_email: Option<String>,
+    pixel_recipient: Option<String>,
 }
 
 fn opt_str(v: Option<&str>) -> JsValue {
@@ -355,6 +389,7 @@ pub(crate) async fn list_events_for_pixel(
                m.ts AS ms_ts, \
                m.time_utc AS ms_time_utc, \
                m.recipient AS ms_recipient, \
+               m.recipient_email AS ms_recipient_email, \
                m.subject AS ms_subject, \
                m.event_type AS ms_event_type \
              FROM events e \
@@ -397,7 +432,7 @@ pub(crate) async fn list_mailsuite_events(
     if let Some(pid) = pixel_id {
         db.prepare(
             "SELECT \
-               m.id, m.ts, m.time_utc, m.recipient, m.subject, m.event_type, m.matched_event_id, \
+               m.id, m.ts, m.time_utc, m.recipient, m.recipient_email, m.subject, m.event_type, m.matched_event_id, \
                e.pixel_id, e.time_utc AS event_time_utc, e.ip AS event_ip \
              FROM mailsuite_events m \
              INNER JOIN events e ON e.id = m.matched_event_id \
@@ -412,7 +447,7 @@ pub(crate) async fn list_mailsuite_events(
     } else {
         db.prepare(
             "SELECT \
-               m.id, m.ts, m.time_utc, m.recipient, m.subject, m.event_type, m.matched_event_id, \
+               m.id, m.ts, m.time_utc, m.recipient, m.recipient_email, m.subject, m.event_type, m.matched_event_id, \
                e.pixel_id, e.time_utc AS event_time_utc, e.ip AS event_ip \
              FROM mailsuite_events m \
              LEFT JOIN events e ON e.id = m.matched_event_id \
@@ -427,14 +462,68 @@ pub(crate) async fn list_mailsuite_events(
 }
 
 pub(crate) async fn delete_mailsuite_event(db: &D1Database, id: i64) -> Result<()> {
+    let row = db
+        .prepare(
+            "SELECT \
+               m.recipient AS ms_recipient, \
+               m.recipient_email AS ms_recipient_email, \
+               p.recipient AS pixel_recipient \
+             FROM mailsuite_events m \
+             LEFT JOIN events e ON e.id = m.matched_event_id \
+             LEFT JOIN pixels p ON p.id = e.pixel_id \
+             WHERE m.id = ?1",
+        )
+        .bind(&[JsValue::from_f64(id as f64)])?
+        .first::<MsRecipientLookupRow>(None)
+        .await?;
+
     db.prepare("DELETE FROM mailsuite_events WHERE id = ?1")
         .bind(&[JsValue::from_f64(id as f64)])?
         .run()
         .await?;
+
+    if let Some(r) = row
+        && let Some(email) = behavior::resolve_recipient_email(
+            r.ms_recipient_email.as_deref(),
+            r.ms_recipient.as_deref(),
+            r.pixel_recipient.as_deref(),
+        )
+    {
+        let mut affected = HashSet::new();
+        affected.insert(email);
+        rebuild_behaviors_for_emails(db, &affected).await?;
+    }
     Ok(())
 }
 
 pub(crate) async fn clear_mailsuite_for_pixel(db: &D1Database, pixel_id: &str) -> Result<()> {
+    let rows = db
+        .prepare(
+            "SELECT \
+               m.recipient AS ms_recipient, \
+               m.recipient_email AS ms_recipient_email, \
+               p.recipient AS pixel_recipient \
+             FROM mailsuite_events m \
+             INNER JOIN events e ON e.id = m.matched_event_id \
+             LEFT JOIN pixels p ON p.id = e.pixel_id \
+             WHERE e.pixel_id = ?1",
+        )
+        .bind(&[JsValue::from_str(pixel_id)])?
+        .all()
+        .await?
+        .results::<MsRecipientLookupRow>()?;
+
+    let mut affected: HashSet<String> = HashSet::new();
+    for r in rows {
+        if let Some(email) = behavior::resolve_recipient_email(
+            r.ms_recipient_email.as_deref(),
+            r.ms_recipient.as_deref(),
+            r.pixel_recipient.as_deref(),
+        ) {
+            affected.insert(email);
+        }
+    }
+
     db.prepare(
         "DELETE FROM mailsuite_events \
          WHERE matched_event_id IN (SELECT id FROM events WHERE pixel_id = ?1)",
@@ -442,7 +531,216 @@ pub(crate) async fn clear_mailsuite_for_pixel(db: &D1Database, pixel_id: &str) -
     .bind(&[JsValue::from_str(pixel_id)])?
     .run()
     .await?;
+
+    rebuild_behaviors_for_emails(db, &affected).await?;
     Ok(())
+}
+
+pub(crate) async fn list_behaviors(
+    db: &D1Database,
+) -> Result<BTreeMap<String, RecipientBehavior>> {
+    let rows = db
+        .prepare(
+            "SELECT email, total_events, clients_json, updated_at \
+             FROM recipient_behaviors \
+             ORDER BY email ASC",
+        )
+        .all()
+        .await?
+        .results::<BehaviorDbRow>()?;
+
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let clients: BTreeMap<String, ClientBehavior> =
+            serde_json::from_str(&row.clients_json).unwrap_or_default();
+        out.insert(
+            row.email.clone(),
+            RecipientBehavior {
+                email: row.email,
+                total_events: row.total_events.max(0) as u64,
+                clients,
+                updated_at: row.updated_at,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Idempotently recomputes `recipient_behaviors` ONLY for the specified exact email addresses
+/// using the `idx_ms_recipient_email` index (avoids full-table scans as the DB grows).
+pub(crate) async fn rebuild_behaviors_for_emails(
+    db: &D1Database,
+    emails: &HashSet<String>,
+) -> Result<()> {
+    if emails.is_empty() {
+        return Ok(());
+    }
+
+    let now_utc = String::from(js_sys::Date::new_0().to_iso_string());
+    let email_vec: Vec<&String> = emails.iter().collect();
+
+    // Process in chunks to stay well under SQLite bind parameter limits
+    for chunk in email_vec.chunks(50) {
+        let placeholders: Vec<String> = (1..=chunk.len()).map(|i| format!("?{i}")).collect();
+        let sql = format!(
+            "SELECT \
+               m.id AS ms_id, \
+               m.recipient AS ms_recipient, \
+               m.recipient_email AS ms_recipient_email, \
+               p.recipient AS pixel_recipient, \
+               e.ts AS event_ts, \
+               e.time_utc AS event_time_utc, \
+               e.ip, e.xrip, e.asn, e.isp, e.ua, e.referer \
+             FROM mailsuite_events m \
+             INNER JOIN events e ON e.id = m.matched_event_id \
+             LEFT JOIN pixels p ON p.id = e.pixel_id \
+             WHERE m.recipient_email IN ({}) \
+             ORDER BY e.ts ASC, e.id ASC",
+            placeholders.join(", ")
+        );
+        let binds: Vec<JsValue> = chunk.iter().map(|e| JsValue::from_str(e)).collect();
+        let rows = db
+            .prepare(&sql)
+            .bind(&binds)?
+            .all()
+            .await?
+            .results::<BehaviorSampleRow>()?;
+
+        let samples: Vec<MatchedSample> = rows
+            .into_iter()
+            .map(|r| MatchedSample {
+                ms_recipient: r.ms_recipient,
+                ms_recipient_email: r.ms_recipient_email,
+                pixel_recipient: r.pixel_recipient,
+                event_ts: r.event_ts,
+                event_time_utc: r.event_time_utc,
+                ip: r.ip,
+                xrip: r.xrip,
+                asn: r.asn,
+                isp: r.isp,
+                ua: r.ua,
+                referer: r.referer,
+            })
+            .collect();
+
+        let recomputed = behavior::build_behaviors(&samples, &now_utc);
+
+        let mut stmts = Vec::with_capacity(chunk.len());
+        for email in chunk {
+            if let Some(b) = recomputed.get(*email) {
+                let clients_json =
+                    serde_json::to_string(&b.clients).unwrap_or_else(|_| "{}".to_string());
+                stmts.push(
+                    db.prepare(
+                        "INSERT INTO recipient_behaviors (email, total_events, clients_json, updated_at) \
+                         VALUES (?1, ?2, ?3, ?4) \
+                         ON CONFLICT(email) DO UPDATE SET \
+                           total_events = excluded.total_events, \
+                           clients_json = excluded.clients_json, \
+                           updated_at = excluded.updated_at",
+                    )
+                    .bind(&[
+                        JsValue::from_str(&b.email),
+                        JsValue::from_f64(b.total_events as f64),
+                        JsValue::from_str(&clients_json),
+                        JsValue::from_str(&b.updated_at),
+                    ])?,
+                );
+            } else {
+                stmts.push(
+                    db.prepare("DELETE FROM recipient_behaviors WHERE email = ?1")
+                        .bind(&[JsValue::from_str(email)])?,
+                );
+            }
+        }
+        db.batch(stmts).await?;
+    }
+
+    Ok(())
+}
+
+/// Idempotently rebuilds `recipient_behaviors` from all matched Mailsuite + pixel events
+/// and backfills `mailsuite_events.recipient_email` for legacy rows where it was NULL.
+pub(crate) async fn rebuild_behaviors(
+    db: &D1Database,
+) -> Result<BTreeMap<String, RecipientBehavior>> {
+    let rows = db
+        .prepare(
+            "SELECT \
+               m.id AS ms_id, \
+               m.recipient AS ms_recipient, \
+               m.recipient_email AS ms_recipient_email, \
+               p.recipient AS pixel_recipient, \
+               e.ts AS event_ts, \
+               e.time_utc AS event_time_utc, \
+               e.ip, e.xrip, e.asn, e.isp, e.ua, e.referer \
+             FROM mailsuite_events m \
+             INNER JOIN events e ON e.id = m.matched_event_id \
+             LEFT JOIN pixels p ON p.id = e.pixel_id \
+             ORDER BY e.ts ASC, e.id ASC",
+        )
+        .all()
+        .await?
+        .results::<BehaviorSampleRow>()?;
+
+    let mut backfills: Vec<(i64, String)> = Vec::new();
+    let samples: Vec<MatchedSample> = rows
+        .into_iter()
+        .map(|r| {
+            if r.ms_recipient_email.is_none()
+                && let Some(resolved) = behavior::resolve_recipient_email(
+                    None,
+                    r.ms_recipient.as_deref(),
+                    r.pixel_recipient.as_deref(),
+                )
+            {
+                backfills.push((r.ms_id, resolved));
+            }
+            MatchedSample {
+                ms_recipient: r.ms_recipient,
+                ms_recipient_email: r.ms_recipient_email,
+                pixel_recipient: r.pixel_recipient,
+                event_ts: r.event_ts,
+                event_time_utc: r.event_time_utc,
+                ip: r.ip,
+                xrip: r.xrip,
+                asn: r.asn,
+                isp: r.isp,
+                ua: r.ua,
+                referer: r.referer,
+            }
+        })
+        .collect();
+
+    let now_utc = String::from(js_sys::Date::new_0().to_iso_string());
+    let behaviors = behavior::build_behaviors(&samples, &now_utc);
+
+    let mut stmts = Vec::with_capacity(backfills.len() + behaviors.len() + 1);
+    for (ms_id, email) in &backfills {
+        stmts.push(
+            db.prepare("UPDATE mailsuite_events SET recipient_email = ?1 WHERE id = ?2")
+                .bind(&[JsValue::from_str(email), JsValue::from_f64(*ms_id as f64)])?,
+        );
+    }
+    stmts.push(db.prepare("DELETE FROM recipient_behaviors"));
+    for b in behaviors.values() {
+        let clients_json = serde_json::to_string(&b.clients).unwrap_or_else(|_| "{}".to_string());
+        stmts.push(
+            db.prepare(
+                "INSERT INTO recipient_behaviors (email, total_events, clients_json, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(&[
+                JsValue::from_str(&b.email),
+                JsValue::from_f64(b.total_events as f64),
+                JsValue::from_str(&clients_json),
+                JsValue::from_str(&b.updated_at),
+            ])?,
+        );
+    }
+    db.batch(stmts).await?;
+
+    Ok(behaviors)
 }
 
 fn norm_key(ts: i64, recipient: Option<&str>, event_type: Option<&str>) -> (i64, String, String) {
@@ -487,7 +785,9 @@ pub(crate) async fn match_mailsuite_events(
     let pixel_id = normalize_pixel_id(raw_pixel_id);
     let window_secs = window_secs.clamp(0, 86_400);
 
-    let pixel_exists = get_pixel(db, &pixel_id).await?.is_some();
+    let pixel_row = get_pixel(db, &pixel_id).await?;
+    let pixel_exists = pixel_row.is_some();
+    let pixel_recipient_ctx = pixel_row.as_ref().and_then(|p| p.recipient.as_deref());
 
     let mut pixel_events = if pixel_exists {
         db.prepare(
@@ -665,6 +965,12 @@ pub(crate) async fn match_mailsuite_events(
     // Optional commit to D1
     let mut inserted_count = 0usize;
     if commit {
+        let recipient_ctx = sent_to
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(pixel_recipient_ctx);
+        let mut affected_emails: HashSet<String> = HashSet::new();
+
         for (idx, inc) in incoming.iter().enumerate() {
             let Some(a) = assignments[idx].as_ref() else {
                 continue;
@@ -680,20 +986,31 @@ pub(crate) async fn match_mailsuite_events(
             let event_type = inc.event_type.as_deref().unwrap_or("open");
             let subj = inc.subject.as_deref().or(subject);
             let matched_id = a.matched_event.as_ref().map(|e| e.id);
+            let resolved_email = behavior::resolve_recipient_email(
+                None,
+                inc.recipient.as_deref(),
+                recipient_ctx,
+            );
             db.prepare(
-                "INSERT INTO mailsuite_events (ts, time_utc, recipient, subject, event_type, matched_event_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO mailsuite_events (ts, time_utc, recipient, recipient_email, subject, event_type, matched_event_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
             .bind(&[
                 JsValue::from_f64(inc.ts as f64),
                 JsValue::from_str(&inc.time_utc),
                 opt_str(inc.recipient.as_deref()),
+                opt_str(resolved_email.as_deref()),
                 opt_str(subj),
                 JsValue::from_str(event_type),
                 opt_i64(matched_id),
             ])?
             .run()
             .await?;
+            if matched_id.is_some()
+                && let Some(em) = resolved_email
+            {
+                affected_emails.insert(em);
+            }
             inserted_count += 1;
         }
 
@@ -716,6 +1033,9 @@ pub(crate) async fn match_mailsuite_events(
                 .await?;
             }
         }
+
+        // Scoped per-email behavior update (indexed by recipient_email, idempotent)
+        rebuild_behaviors_for_emails(db, &affected_emails).await?;
     }
 
     let mut matched_count = 0usize;

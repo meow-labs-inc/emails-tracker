@@ -1,4 +1,5 @@
 mod admin;
+mod behavior;
 mod consts;
 mod db;
 mod png;
