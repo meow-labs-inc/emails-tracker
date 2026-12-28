@@ -36,6 +36,7 @@ import Types
   , MatchedItem
   , PixelRow
   , PixelSummary
+  , ProviderTag
   )
 import Web.Event.Event (Event, EventType(..), preventDefault, stopPropagation)
 import Web.File.File as File
@@ -827,6 +828,13 @@ renderProxyList ev =
       HH.div [ cls "kv-list" ] $
         map (\(Tuple k v) -> HH.div [ cls "kv-item mono" ] [ HH.span [ cls "kv-key" ] [ HH.text (k <> ":") ], HH.text v ]) items
 
+renderProviderTags :: forall m. Array ProviderTag -> H.ComponentHTML Action () m
+renderProviderTags tags =
+  if Array.null tags then HH.text ""
+  else
+    HH.div [ cls "provider-tags" ] $
+      map (\t -> HH.span [ cls ("provider-tag tag-" <> t.id) ] [ HH.text t.label ]) tags
+
 renderEventRow :: forall m. Set.Set Int -> EventWithMatch -> H.ComponentHTML Action () m
 renderEventRow expanded ev =
   let
@@ -843,11 +851,15 @@ renderEventRow expanded ev =
             , HH.div [ cls "ms-recipient" ] [ HH.text (fromMaybe "Unknown" ev.msRecipient) ]
             , HH.div [ cls "small muted mono" ] [ HH.text (fromMaybe "" ev.msTimeUtc) ]
             ]
-    ispNodes = case ev.isp of
+    ispLine = case ev.isp of
       Nothing -> [ HH.text "—" ]
       Just org -> case ev.asn of
         Nothing -> [ HH.text org ]
         Just a -> [ HH.text org, HH.text " ", HH.span [ cls "muted" ] [ HH.text ("(AS" <> show a <> ")") ] ]
+    ispCell =
+      [ HH.div_ ispLine
+      , renderProviderTags ev.tags
+      ]
     extraClient = Array.catMaybes
       [ map (\l -> HH.div [ cls "kv-item" ] [ HH.span [ cls "kv-key" ] [ HH.text "Lang:" ], HH.span [ cls "mono" ] [ HH.text l ] ]) ev.lang
       , map (\r -> HH.div [ cls "kv-item" ] [ HH.span [ cls "kv-key" ] [ HH.text "Referer:" ], HH.span [ cls "mono" ] [ HH.text r ] ]) ev.referer
@@ -867,7 +879,7 @@ renderEventRow expanded ev =
           , renderProxyList ev
           ]
       , HH.td_ [ HH.text (formatGeo ev) ]
-      , HH.td_ ispNodes
+      , HH.td_ ispCell
       , HH.td [ cls "col-client" ]
           [ HH.div
               [ cls (if isExp then "ua-cell mono expanded" else "ua-cell mono")
@@ -1154,6 +1166,7 @@ renderMatchedPixelEvent expanded ev =
           [ HH.span [ cls "mono" ] [ HH.text (fromMaybe "?" ev.ip) ]
           , HH.text (" · " <> formatGeo ev <> " · " <> fromMaybe "?" ev.isp <> asnSuffix)
           ]
+      , renderProviderTags ev.tags
       , renderProxyList ev
       , HH.div
           [ cls (if isExp then "small muted mono ua-cell expanded" else "small muted mono ua-cell")

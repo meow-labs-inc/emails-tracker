@@ -2,6 +2,7 @@ mod admin;
 mod consts;
 mod db;
 mod png;
+mod proxy;
 mod telegram;
 
 use serde::Serialize;

@@ -435,6 +435,46 @@ fn end_to_end_worker_routing_slashes_d1_and_admin() {
     assert_eq!(head_img.status, 200);
     assert_eq!(head_img.header("content-type"), Some("image/png"));
 
+    // Proxy classification end-to-end checks (Google, Yahoo CIDR, Apple MPP)
+    let google_hit = app
+        .request(
+            "GET",
+            "/img/2026/12/proxy-check.png",
+            &[(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)",
+            )],
+            None,
+        )
+        .unwrap();
+    assert_eq!(google_hit.status, 200);
+
+    let yahoo_hit = app
+        .request(
+            "GET",
+            "/img/2026/12/proxy-check.png",
+            &[
+                ("X-Real-Ip", "67.195.50.12"),
+                ("User-Agent", "Mozilla/5.0"),
+            ],
+            None,
+        )
+        .unwrap();
+    assert_eq!(yahoo_hit.status, 200);
+
+    let apple_mpp_hit = app
+        .request(
+            "GET",
+            "/img/2026/12/proxy-check.png",
+            &[
+                ("X-Real-Ip", "2a09:bac2:1c40:1ed2::312:60"),
+                ("User-Agent", "Mozilla/5.0"),
+            ],
+            None,
+        )
+        .unwrap();
+    assert_eq!(apple_mpp_hit.status, 200);
+
     // ------------------------------------------------------------------
     // 4. Tracked /go/* routes WITH nested slashes
     // ------------------------------------------------------------------
@@ -627,6 +667,33 @@ fn end_to_end_worker_routing_slashes_d1_and_admin() {
         None,
     );
     assert_eq!(clear_ms.status, 200);
+
+    // Verify backend proxy classification tags on /img/2026/12/proxy-check.png
+    let proxy_ev_resp = app.admin_request(
+        "GET",
+        "/admin/api/events?pixel_id=img%2F2026%2F12%2Fproxy-check.png",
+        None,
+    );
+    assert_eq!(proxy_ev_resp.status, 200);
+    let proxy_events = proxy_ev_resp.json()["events"].as_array().unwrap().clone();
+    assert_eq!(proxy_events.len(), 3);
+    let all_tag_ids: Vec<String> = proxy_events
+        .iter()
+        .flat_map(|ev| {
+            ev["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(all_tag_ids.contains(&"google".to_string()), "{all_tag_ids:?}");
+    assert!(all_tag_ids.contains(&"yahoo".to_string()), "{all_tag_ids:?}");
+    assert!(
+        all_tag_ids.contains(&"apple_mpp".to_string()),
+        "{all_tag_ids:?}"
+    );
 
     // Unknown API route returns 404 JSON
     let not_found = app.admin_request("GET", "/admin/api/does-not-exist", None);

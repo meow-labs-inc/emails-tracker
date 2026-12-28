@@ -12,11 +12,11 @@ Concise AI handoff notes reflecting the current repository state.
 - Admin panel & API (`/admin`, `src/admin.rs`, `src/db.rs`, `web/`):
   - PureScript (Halogen 7) + plain CSS UI built into `web/dist/` by `scripts/build.sh` and served via Cloudflare Workers Static Assets (`ASSETS` binding, `run_worker_first = ["/admin", "/admin/*"]`).
   - Optional auth via `ADMIN_TOKEN` secret/var (Basic or Bearer); open if unset.
-  - Global & per-pixel Telegram toggles, pixel list & metadata editing (no manual pixel creation), paginated events view, and Mailsuite PDF/CSV/text parsing with IANA timezone/DST conversion and 1-to-1 greedy matching (preview + commit + delete).
+  - Global & per-pixel Telegram toggles, pixel list & metadata editing (no manual pixel creation), paginated events view with backend-computed email provider/proxy tags (`src/proxy.rs`: Google, Yahoo CIDR/UA, Apple MPP, Apple Mail, Proton, Outlook, Fastmail, DuckDuckGo, Yandex, Mail.ru, Gmail UI, Bot/CLI) rendered as compact pastel pills under ISP/ASN, and Mailsuite PDF/CSV/text parsing with IANA timezone/DST conversion and 1-to-1 greedy matching (preview + commit + delete).
 
 ## Relevant Files
 
-- `src/lib.rs`, `src/admin.rs`, `src/db.rs`, `src/png.rs`, `src/telegram.rs`, `src/consts.rs` — Rust Worker, routing, D1 layer, PNG generator, Telegram client.
+- `src/lib.rs`, `src/admin.rs`, `src/db.rs`, `src/png.rs`, `src/proxy.rs`, `src/telegram.rs`, `src/consts.rs` — Rust Worker, routing, D1 layer, PNG generator, proxy classifier, Telegram client.
 - `migrations/0001_init.sql`, `migrations/0002_event_details.sql` — D1 schema (`settings`, `pixels`, `events`, `mailsuite_events`).
 - `web/` — PureScript 0.15 / Spago 1.0.6 / Halogen 7 admin UI (`web/src/`, `web/public/`, `web/test/Test/Main.purs`).
 - `tests/integration.rs` — End-to-end Rust integration test running `wrangler dev --local -c wrangler.example.toml` with isolated D1 and Static Assets.
@@ -33,5 +33,5 @@ Concise AI handoff notes reflecting the current repository state.
 ## Known Limitations & Pending Work
 
 - Per-RCPT tracking is not implemented yet.
-- Email provider proxy fingerprinting and forwarding detection are not implemented yet.
+- Forwarding detection heuristics beyond provider proxy tagging are not implemented yet.
 - PDF extraction in the admin UI dynamically loads `pdfjs-dist` from public CDNs (`jsdelivr` with `cdnjs` fallback); pasted text and CSV work without CDN access.

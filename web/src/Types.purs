@@ -6,7 +6,7 @@ import Data.Argonaut.Core (Json, jsonEmptyObject)
 import Data.Argonaut.Decode (class DecodeJson, JsonDecodeError, decodeJson, (.:), (.:?))
 import Data.Argonaut.Encode (class EncodeJson, (:=), (~>))
 import Data.Either (Either)
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 
 type SettingsResponse =
   { tgEnabled :: Boolean
@@ -69,6 +69,20 @@ instance DecodeJson PixelRowCodec where
     createdAt <- obj .: "created_at"
     pure $ PixelRowCodec { id, label, recipient, notifyTg, createdAt }
 
+type ProviderTag =
+  { id :: String
+  , label :: String
+  }
+
+newtype ProviderTagCodec = ProviderTagCodec ProviderTag
+
+instance DecodeJson ProviderTagCodec where
+  decodeJson json = do
+    obj <- decodeJson json
+    id <- obj .: "id"
+    label <- obj .: "label"
+    pure $ ProviderTagCodec { id, label }
+
 type EventRow =
   { id :: Int
   , pixelId :: String
@@ -89,6 +103,7 @@ type EventRow =
   , lang :: Maybe String
   , ua :: Maybe String
   , referer :: Maybe String
+  , tags :: Array ProviderTag
   }
 
 newtype EventRowCodec = EventRowCodec EventRow
@@ -115,9 +130,11 @@ instance DecodeJson EventRowCodec where
     lang <- obj .:? "lang"
     ua <- obj .:? "ua"
     referer <- obj .:? "referer"
+    tagsOpt <- obj .:? "tags"
+    let tags = fromMaybe [] $ map (map (\(ProviderTagCodec t) -> t)) tagsOpt
     pure $ EventRowCodec
       { id, pixelId, ts, timeUtc, path, ip, xff, xrip, via, forwarded
-      , country, region, city, postal, isp, asn, lang, ua, referer
+      , country, region, city, postal, isp, asn, lang, ua, referer, tags
       }
 
 type EventWithMatch =
@@ -140,6 +157,7 @@ type EventWithMatch =
   , lang :: Maybe String
   , ua :: Maybe String
   , referer :: Maybe String
+  , tags :: Array ProviderTag
   , msId :: Maybe Int
   , msTs :: Maybe Number
   , msTimeUtc :: Maybe String
@@ -172,6 +190,8 @@ instance DecodeJson EventWithMatchCodec where
     lang <- obj .:? "lang"
     ua <- obj .:? "ua"
     referer <- obj .:? "referer"
+    tagsOpt <- obj .:? "tags"
+    let tags = fromMaybe [] $ map (map (\(ProviderTagCodec t) -> t)) tagsOpt
     msId <- obj .:? "ms_id"
     msTs <- obj .:? "ms_ts"
     msTimeUtc <- obj .:? "ms_time_utc"
@@ -180,7 +200,7 @@ instance DecodeJson EventWithMatchCodec where
     msEventType <- obj .:? "ms_event_type"
     pure $ EventWithMatchCodec
       { id, pixelId, ts, timeUtc, path, ip, xff, xrip, via, forwarded
-      , country, region, city, postal, isp, asn, lang, ua, referer
+      , country, region, city, postal, isp, asn, lang, ua, referer, tags
       , msId, msTs, msTimeUtc, msRecipient, msSubject, msEventType
       }
 

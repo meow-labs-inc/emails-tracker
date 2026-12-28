@@ -1,4 +1,5 @@
 use crate::LogEntry;
+use crate::proxy::{self, ProviderTag};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use wasm_bindgen::JsValue;
@@ -47,6 +48,8 @@ pub(crate) struct EventRow {
     pub lang: Option<String>,
     pub ua: Option<String>,
     pub referer: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<ProviderTag>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +73,8 @@ pub(crate) struct EventWithMatch {
     pub lang: Option<String>,
     pub ua: Option<String>,
     pub referer: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<ProviderTag>,
     pub ms_id: Option<i64>,
     pub ms_ts: Option<i64>,
     pub ms_time_utc: Option<String>,
@@ -341,7 +346,7 @@ pub(crate) async fn list_events_for_pixel(
         .map(|r| r.cnt)
         .unwrap_or(0);
 
-    let events = db
+    let mut events = db
         .prepare(
             "SELECT \
                e.id, e.pixel_id, e.ts, e.time_utc, e.path, e.ip, e.xff, e.xrip, e.via, e.forwarded, \
@@ -370,6 +375,16 @@ pub(crate) async fn list_events_for_pixel(
         .all()
         .await?
         .results::<EventWithMatch>()?;
+
+    for ev in &mut events {
+        ev.tags = proxy::classify(
+            proxy::effective_ip(ev.ip.as_deref(), ev.xrip.as_deref()),
+            ev.asn,
+            ev.isp.as_deref(),
+            ev.ua.as_deref(),
+            ev.referer.as_deref(),
+        );
+    }
 
     Ok((events, total))
 }
@@ -474,7 +489,7 @@ pub(crate) async fn match_mailsuite_events(
 
     let pixel_exists = get_pixel(db, &pixel_id).await?.is_some();
 
-    let pixel_events = if pixel_exists {
+    let mut pixel_events = if pixel_exists {
         db.prepare(
             "SELECT \
                id, pixel_id, ts, time_utc, path, ip, xff, xrip, via, forwarded, \
@@ -490,6 +505,16 @@ pub(crate) async fn match_mailsuite_events(
     } else {
         Vec::new()
     };
+
+    for ev in &mut pixel_events {
+        ev.tags = proxy::classify(
+            proxy::effective_ip(ev.ip.as_deref(), ev.xrip.as_deref()),
+            ev.asn,
+            ev.isp.as_deref(),
+            ev.ua.as_deref(),
+            ev.referer.as_deref(),
+        );
+    }
 
     let event_by_id: HashMap<i64, EventRow> =
         pixel_events.iter().cloned().map(|e| (e.id, e)).collect();
