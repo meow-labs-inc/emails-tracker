@@ -67,6 +67,7 @@ const PROTON_ASNS: &[i64] = &[51852, 62371, 209103];
 const OUTLOOK_ASNS: &[i64] = &[8075];
 const YANDEX_ASNS: &[i64] = &[13238, 200880];
 const MAILRU_ASNS: &[i64] = &[47764];
+const META_CRAWLER_ASNS: &[i64] = &[32934];
 
 fn matches_v4(ip: Ipv4Addr, net: Ipv4Addr, prefix: u8) -> bool {
     let mask = if prefix == 0 {
@@ -122,29 +123,67 @@ fn is_apple_mpp(ip: Option<IpAddr>, asn: Option<i64>, isp: &str, ua: &str) -> bo
         || contains_ci(isp, "apple")
 }
 
-fn is_bot_or_scanner(ua: &str) -> bool {
-    const TOKENS: &[&str] = &[
-        "curl/",
-        "wget/",
-        "python-requests",
-        "httpx/",
-        "go-http-client",
-        "barracuda",
-        "mimecast",
-        "proofpoint",
-        "sophos",
-        "trendmicro",
-        "fortimail",
-        "slackbot",
-        "telegrambot",
-        "discordbot",
-        "whatsapp",
-        "facebookexternalhit",
-        "twitterbot",
-        "linkedinbot",
+fn detect_bot_label(asn: Option<i64>, ua: &str) -> Option<&'static str> {
+    const NAMED_BOTS: &[(&str, &str)] = &[
+        // AI crawlers
+        ("gptbot", "GPTBot"),
+        ("oai-searchbot", "OAI-SearchBot"),
+        ("chatgpt-user", "ChatGPT"),
+        ("claudebot", "ClaudeBot"),
+        ("claude-web", "ClaudeBot"),
+        ("anthropic-ai", "Anthropic"),
+        ("amazonbot", "Amazonbot"),
+        ("perplexitybot", "PerplexityBot"),
+        ("bytespider", "ByteSpider"),
+        ("ccbot", "CCBot"),
+        ("meta-externalagent", "Meta"),
+        ("meta-externalfetcher", "Meta"),
+        ("google-extended", "Google AI"),
+        ("applebot", "Applebot"),
+        // Search & SEO crawlers
+        ("ahrefsbot", "AhrefsBot"),
+        ("semrushbot", "SemrushBot"),
+        ("googlebot", "Googlebot"),
+        ("bingbot", "Bingbot"),
+        ("duckduckbot", "DuckDuckBot"),
+        ("yandexbot", "YandexBot"),
+        ("baiduspider", "Baiduspider"),
+        ("mj12bot", "MJ12bot"),
+        ("dotbot", "DotBot"),
+        ("petalbot", "PetalBot"),
+        ("rogerbot", "Rogerbot"),
+        // Link preview bots
+        ("facebookexternalhit", "Meta"),
+        ("slackbot", "Slackbot"),
+        ("telegrambot", "TelegramBot"),
+        ("discordbot", "Discordbot"),
+        ("whatsapp", "WhatsApp"),
+        ("twitterbot", "Twitterbot"),
+        ("linkedinbot", "LinkedInBot"),
+        // Email security scanners
+        ("barracuda", "Barracuda"),
+        ("mimecast", "Mimecast"),
+        ("proofpoint", "Proofpoint"),
+        ("sophos", "Sophos"),
+        ("trendmicro", "TrendMicro"),
+        ("fortimail", "FortiMail"),
+        // CLI / HTTP clients
+        ("curl/", "curl"),
+        ("wget/", "wget"),
+        ("python-requests", "Python"),
+        ("httpx/", "httpx"),
+        ("go-http-client", "Go HTTP"),
     ];
     let lower = ua.to_ascii_lowercase();
-    TOKENS.iter().any(|t| lower.contains(t))
+    for &(needle, label) in NAMED_BOTS {
+        if lower.contains(needle) {
+            return Some(label);
+        }
+    }
+    if asn.is_some_and(|a| META_CRAWLER_ASNS.contains(&a)) {
+        return Some("Meta");
+    }
+    None
 }
 
 /// Returns `ip` unless it is empty or loopback (e.g. local `wrangler dev`), in which case
@@ -170,11 +209,15 @@ pub(crate) fn classify(
     let ref_str = referer.unwrap_or("");
 
     let mut tags = Vec::new();
+    let bot_label = detect_bot_label(asn, ua_str);
 
     if contains_ci(ua_str, "GoogleImageProxy") || contains_ci(ua_str, "ggpht.com") {
         tags.push(ProviderTag::new("google", "Google"));
     } else if is_yahoo_proxy(parsed_ip, ua_str) {
         tags.push(ProviderTag::new("yahoo", "Yahoo"));
+    } else if let Some(label) = bot_label {
+        // Check crawlers/bots before generic cloud-ASN fallbacks (e.g. GPTBot hosted on Azure AS8075)
+        tags.push(ProviderTag::new("bot", label));
     } else if is_apple_mpp(parsed_ip, asn, isp_str, ua_str) {
         tags.push(ProviderTag::new("apple_mpp", "Apple MPP"));
     } else if ua_str.trim() == "Mozilla/5.0" && ref_str.trim().is_empty() {
@@ -206,10 +249,6 @@ pub(crate) fn classify(
         tags.push(ProviderTag::new("mailru", "Mail.ru"));
     } else if contains_ci(ref_str, "mail.google.com") {
         tags.push(ProviderTag::new("gmail_ui", "Gmail UI"));
-    }
-
-    if is_bot_or_scanner(ua_str) {
-        tags.push(ProviderTag::new("bot", "Bot / CLI"));
     }
 
     tags
@@ -375,6 +414,52 @@ mod tests {
             )),
             vec!["bot"]
         );
+
+        // AI & SEO crawlers must be tagged with readable bot names (not Outlook on Azure AS8075)
+        let gpt = classify(
+            Some("74.7.243.236"),
+            Some(8075),
+            Some("Microsoft Limited"),
+            Some("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.4; +https://openai.com/gptbot)"),
+            Some("https://example.com"),
+        );
+        assert_eq!(gpt, vec![ProviderTag::new("bot", "GPTBot")]);
+
+        let claude = classify(
+            Some("216.73.219.143"),
+            Some(16509),
+            Some("Anthropic, PBC"),
+            Some("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"),
+            None,
+        );
+        assert_eq!(claude, vec![ProviderTag::new("bot", "ClaudeBot")]);
+
+        let amazon = classify(
+            Some("100.29.34.97"),
+            Some(14618),
+            Some("Amazon Data Services Northern Virginia"),
+            Some("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1)"),
+            None,
+        );
+        assert_eq!(amazon, vec![ProviderTag::new("bot", "Amazonbot")]);
+
+        let ahrefs = classify(
+            Some("54.39.6.2"),
+            Some(16276),
+            Some("Ahrefs Pte Ltd"),
+            Some("Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)"),
+            None,
+        );
+        assert_eq!(ahrefs, vec![ProviderTag::new("bot", "AhrefsBot")]);
+
+        let meta = classify(
+            Some("2a03:2880:f800:4b::"),
+            Some(32934),
+            Some("Meta Platforms Ireland Limited"),
+            Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"),
+            Some("https://example.com/"),
+        );
+        assert_eq!(meta, vec![ProviderTag::new("bot", "Meta")]);
 
         // Regular direct browser open without referer -> no false positives
         assert!(
